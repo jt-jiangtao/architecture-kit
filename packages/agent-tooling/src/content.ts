@@ -1,5 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
@@ -27,8 +37,7 @@ function allGovernanceDocuments(root: string): string[] {
     'GLOSSARY.md',
     'config/README.md',
     'docs/development/codex-development.md',
-    'docs/testing/test-placement.md',
-    'apps/desktop/development-agent.architecture-kit.md'
+    'docs/testing/test-placement.md'
   ]) {
     if (existsSync(join(root, fixed))) files.add(fixed)
   }
@@ -96,7 +105,11 @@ export function runSkillsCheck(root: string): number {
 
   const lockFile = join(root, 'skills-lock.json')
   const lock = existsSync(lockFile)
-    ? ((JSON.parse(readFileSync(lockFile, 'utf8')) as { skills?: Record<string, { ref?: string; computedHash?: string }> }).skills ?? {})
+    ? ((
+        JSON.parse(readFileSync(lockFile, 'utf8')) as {
+          skills?: Record<string, { ref?: string; computedHash?: string }>
+        }
+      ).skills ?? {})
     : {}
 
   const skillsDir = join(root, '.agents/skills')
@@ -104,7 +117,9 @@ export function runSkillsCheck(root: string): number {
   const skillMarkdownFiles: string[] = []
 
   if (existsSync(skillsDir)) {
-    for (const entry of readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    )) {
       if (!entry.isDirectory()) continue
       const directory = join(skillsDir, entry.name)
       const skillFile = join(directory, 'SKILL.md')
@@ -125,7 +140,11 @@ export function runSkillsCheck(root: string): number {
           for (const field of ['disable-model-invocation', 'argument-hint']) {
             const match = frontmatter.match(new RegExp(`^${field}: *(.*)$`, 'm'))
             if (!match) continue
-            if (field === 'disable-model-invocation' && match[1] !== 'true' && match[1] !== 'false') {
+            if (
+              field === 'disable-model-invocation' &&
+              match[1] !== 'true' &&
+              match[1] !== 'false'
+            ) {
               errors.push(`${field} must be a boolean`)
               continue
             }
@@ -157,7 +176,8 @@ export function runSkillsCheck(root: string): number {
       const source = lock[entry.name]
       if (
         source &&
-        (!/^[0-9a-f]{40}$/.test(source.ref ?? '') || !/^[0-9a-f]{64}$/.test(source.computedHash ?? ''))
+        (!/^[0-9a-f]{40}$/.test(source.ref ?? '') ||
+          !/^[0-9a-f]{64}$/.test(source.computedHash ?? ''))
       ) {
         errors.push('Source lock lacks pinned commit or content hash')
       }
@@ -168,7 +188,12 @@ export function runSkillsCheck(root: string): number {
         extensions,
         errors,
         source: source ?? { kind: 'project-or-generator-managed' },
-        status: accepted && errors.length === 0 ? (extensions.length ? 'valid_with_host_extensions' : 'valid') : 'invalid'
+        status:
+          accepted && errors.length === 0
+            ? extensions.length
+              ? 'valid_with_host_extensions'
+              : 'valid'
+            : 'invalid'
       })
     }
   }
@@ -178,13 +203,20 @@ export function runSkillsCheck(root: string): number {
     .filter((name) => !present.has(name))
     .sort()
 
-  const linksCode = skillMarkdownFiles.length > 0 ? runDocsCheck(root, { paths: skillMarkdownFiles }) : 0
+  const linksCode =
+    skillMarkdownFiles.length > 0 ? runDocsCheck(root, { paths: skillMarkdownFiles }) : 0
   const invalidCount = results.filter((r) => r.status === 'invalid').length + missing.length
   mkdirSync(dirname(report), { recursive: true })
   writeFileSync(
     report,
-    JSON.stringify({ referencesExitCode: linksCode, skills: results, missingLockedSkills: missing }, null, 2) + '\n'
+    JSON.stringify(
+      { referencesExitCode: linksCode, skills: results, missingLockedSkills: missing },
+      null,
+      2
+    ) + '\n'
   )
-  console.log(`Skills: ${results.length} checked, ${invalidCount} invalid; ${relative(root, report)}`)
+  console.log(
+    `Skills: ${results.length} checked, ${invalidCount} invalid; ${relative(root, report)}`
+  )
   return invalidCount > 0 || linksCode !== 0 ? 1 : 0
 }

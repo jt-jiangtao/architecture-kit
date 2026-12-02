@@ -75,6 +75,14 @@ async function createPolyglotRepo(t) {
   )
 
   await put(
+    'apps/cli/package.json',
+    JSON.stringify({
+      name: '@demo/cli-runner',
+      private: true,
+      scripts: { build: 'go build ./...' }
+    })
+  )
+  await put(
     'apps/cli/go.mod',
     'module github.com/demo/repo/apps/cli\n\ngo 1.24\n\nrequire (\n\tgithub.com/demo/repo/packages/agent/platform v0.0.0\n)\n'
   )
@@ -360,6 +368,16 @@ test('lintArchitectureDocs enforces all 7 hygiene rules while ignoring code fenc
   )
   await put('apps/cli/cmd/demo/main.go', 'package main\nfunc main() {}\n')
   await put('apps/cli/cmd/demo/ARCHITECTURE.md', '# Demo CLI Binary\n\nOwns flag parsing.\n')
+  await put('packages/agent/platform/storage/data/store.go', 'package data\ntype Store struct{}\n')
+  await put(
+    'packages/agent/platform/storage/ARCHITECTURE.md',
+    '# Platform Storage\n\nOwns SQLite & Postgres persistence adapters.\n'
+  )
+  await put('mcp-servers/onlyoffice/native/macos/Package.swift', '// swift-tools-version: 5.9\n')
+  await put(
+    'mcp-servers/onlyoffice/native/macos/ARCHITECTURE.md',
+    '# Native macOS Helper\n\nOwns AXUIElement bridge.\n'
+  )
 
   const cleanRes = await lintArchitectureDocs(root)
   assert.equal(cleanRes.ok, true, JSON.stringify(cleanRes.findings))

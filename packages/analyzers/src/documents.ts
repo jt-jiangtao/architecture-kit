@@ -141,6 +141,7 @@ export function isPermittedArchitectureDocLocation(
   if (allFilesSet.has(posix.join(dir, 'package.json'))) return true
   if (allFilesSet.has(posix.join(dir, 'go.mod'))) return true
   if (allFilesSet.has(posix.join(dir, 'plugin.json'))) return true
+  if (allFilesSet.has(posix.join(dir, 'Package.swift'))) return true
 
   // Top-level contract domain directory: contracts/<domain>/ARCHITECTURE.md
   if (/^contracts\/[^/]+\/ARCHITECTURE\.md$/.test(fileRel)) return true
@@ -150,16 +151,20 @@ export function isPermittedArchitectureDocLocation(
     return true
   }
 
-  // 1st-level Go subpackage (<goModuleDir>/<subpkg>/ARCHITECTURE.md) or Go binary (<goModuleDir>/cmd/<bin>/ARCHITECTURE.md)
+  // 1st-level Go domain/subpackage (<goModuleDir>/<domain>/ARCHITECTURE.md) or Go binary (<goModuleDir>/cmd/<bin>/ARCHITECTURE.md)
   const parentDir = posix.dirname(dir)
   const grandParentDir = posix.dirname(parentDir)
-  const parentMod = modulesByDir.get(parentDir)
-  const cmdParentMod =
-    posix.basename(parentDir) === 'cmd' ? modulesByDir.get(grandParentDir) : undefined
-  if (parentMod?.kind === 'go' || cmdParentMod?.kind === 'go') {
+  const parentIsGo =
+    modulesByDir.get(parentDir)?.kind === 'go' ||
+    allFilesSet.has(parentDir === '.' ? 'go.mod' : posix.join(parentDir, 'go.mod'))
+  const cmdGrandParentIsGo =
+    posix.basename(parentDir) === 'cmd' &&
+    (modulesByDir.get(grandParentDir)?.kind === 'go' ||
+      allFilesSet.has(grandParentDir === '.' ? 'go.mod' : posix.join(grandParentDir, 'go.mod')))
+  if (parentIsGo || cmdGrandParentIsGo) {
     for (const candidate of allFilesSet) {
       if (
-        posix.dirname(candidate) === dir &&
+        (posix.dirname(candidate) === dir || candidate.startsWith(dir + '/')) &&
         candidate.endsWith('.go') &&
         !candidate.endsWith('_test.go')
       ) {

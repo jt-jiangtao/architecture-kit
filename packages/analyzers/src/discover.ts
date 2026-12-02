@@ -235,19 +235,28 @@ export async function discoverModules(
     files.filter((f) => basename(f) === 'package.json').map((f) => dirname(f))
   )
   const goManifestDirs = new Set(
-    files
-      .filter((f) => basename(f) === 'go.mod')
-      .map((f) => dirname(f))
-      .filter((dir) => !tsManifestDirs.has(dir))
+    files.filter((f) => basename(f) === 'go.mod').map((f) => dirname(f))
   )
   const allBoundaryDirs = new Set([...tsManifestDirs, ...goManifestDirs])
 
-  const buckets = new Map<string, { kind: 'ts' | 'go'; documents: string[]; sources: string[] }>()
-  for (const dir of tsManifestDirs) {
-    buckets.set(dir, { kind: 'ts', documents: [], sources: [] })
-  }
-  for (const dir of goManifestDirs) {
-    buckets.set(dir, { kind: 'go', documents: [], sources: [] })
+  const buckets = new Map<
+    string,
+    {
+      hasTsManifest: boolean
+      hasGoManifest: boolean
+      documents: string[]
+      tsSources: string[]
+      goSources: string[]
+    }
+  >()
+  for (const dir of allBoundaryDirs) {
+    buckets.set(dir, {
+      hasTsManifest: tsManifestDirs.has(dir),
+      hasGoManifest: goManifestDirs.has(dir),
+      documents: [],
+      tsSources: [],
+      goSources: []
+    })
   }
 
   for (const file of files) {
@@ -270,10 +279,10 @@ export async function discoverModules(
     if (isDoc) {
       if (dir === '.' && base === 'AGENTS.md' && allBoundaryDirs.size > 1) continue
       bucket.documents.push(file)
-    } else if (bucket.kind === 'ts' && isTsSource) {
-      bucket.sources.push(file)
-    } else if (bucket.kind === 'go' && isGoSource) {
-      bucket.sources.push(file)
+    } else if (isTsSource) {
+      bucket.tsSources.push(file)
+    } else if (isGoSource) {
+      bucket.goSources.push(file)
     }
   }
 
@@ -283,9 +292,11 @@ export async function discoverModules(
   for (const dir of [...allBoundaryDirs].sort(compareStrings)) {
     if (isExcluded(dir)) continue
     const bucket = buckets.get(dir)!
+    const isGoModule =
+      bucket.hasGoManifest && (!bucket.hasTsManifest || bucket.tsSources.length === 0)
 
-    if (bucket.kind === 'go') {
-      if (bucket.sources.length === 0 && bucket.documents.length === 0) continue
+    if (isGoModule) {
+      if (bucket.goSources.length === 0 && bucket.documents.length === 0) continue
       const manifestRel = dir === '.' ? 'go.mod' : posix.join(dir, 'go.mod')
       const manifest = await input(manifestRel, 'manifest')
       const goModContent = await readFile(join(root, manifest), 'utf8')
@@ -305,7 +316,7 @@ export async function discoverModules(
         tsconfig: '',
         hasPublicExports: true,
         documents: docs,
-        sources: bucket.sources.sort(compareStrings)
+        sources: bucket.goSources.sort(compareStrings)
       })
       continue
     }
@@ -326,7 +337,7 @@ export async function discoverModules(
 
     if (dir === '.' && !eligible) {
       // In a multi-package workspace, still include root if it declares explicit public exports or has ./src/*
-      const hasRootSrc = bucket.sources.some((s) => s.startsWith('src/'))
+      const hasRootSrc = bucket.tsSources.some((s) => s.startsWith('src/'))
       if (data.exports === undefined && !hasRootSrc) continue
     } else if (!eligible) {
       continue
@@ -347,7 +358,7 @@ export async function discoverModules(
     if (!keys.length) keys.push('.')
 
     const outputs = compilerOutputs(root, dir, data, available)
-    const nonDeclarationSources = bucket.sources.filter((file) => !/\.d\.[cm]?ts$/.test(file))
+    const nonDeclarationSources = bucket.tsSources.filter((file) => !/\.d\.[cm]?ts$/.test(file))
     const sourcesSet = new Set(nonDeclarationSources)
     const candidates = new Set<string>()
 
@@ -496,7 +507,7 @@ export async function discoverModules(
       hasPublicExports,
       ...(pluginManifest !== undefined ? { pluginManifest } : {}),
       documents: docs,
-      sources: bucket.sources.sort(compareStrings)
+      sources: bucket.tsSources.sort(compareStrings)
     })
   }
 
