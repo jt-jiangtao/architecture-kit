@@ -10,6 +10,7 @@ export const DEFAULT_ARCHITECTURE_FORBID_PATTERNS = Object.freeze([
 export const REFERENCE_DOC_FILENAMES = Object.freeze([
   'README.md',
   'ui-component-interfaces.md',
+  'workbench-ui-interfaces.md',
   'workbench-interfaces.md',
   'plugin-catalog-and-tools.md',
   'platform-and-contracts-api.md',

@@ -322,8 +322,12 @@ export function renderReferenceDocs(
   )
 
   const uiMods = modsSorted.filter((m) => m.domain === 'packages/ui' || m.id === 'session-view-ui')
-  const workbenchMods = modsSorted.filter(
-    (m) => m.domain === 'packages/workbench' && m.id !== 'session-view-ui'
+  const workbenchUiMods = modsSorted.filter(
+    (m) => m.domain === 'packages/workbench' && m.id === 'workbench-ui'
+  )
+  const workbenchCoreAndFeaturesMods = modsSorted.filter(
+    (m) =>
+      m.domain === 'packages/workbench' && m.id !== 'session-view-ui' && m.id !== 'workbench-ui'
   )
   const pluginInfraMods = modsSorted.filter((m) => m.domain === 'packages/plugins')
   const firstPartyPluginMods = modsSorted.filter((m) => m.domain === 'plugins')
@@ -373,7 +377,8 @@ export function renderReferenceDocs(
       '| 参考分卷 | 覆盖范围 | 解决的具体查阅需求 |',
       '| --- | --- | --- |',
       '| [UI 设计系统与基础组件接口全集](ui-component-interfaces.md) | `ui-tokens`、`ui-icons`、`i18n`、`ui-components`（36 组件族）、`session-view-ui` | 查询每个公开子路径导出的组件、Hooks 及全部 `*Props` 字段类型、允许字面量与必填性。 |',
-      '| [共享工作台接口与切片端口全集](workbench-interfaces.md) | `workbench-core`、`workbench-ui`（33 子路径）、`workbench-features`（6 大业务切片） | 查询工作台全量视图组件、Environment 注入端口、Provider 与跨端模型签名。 |',
+      '| [共享工作台视图库（workbench-ui）接口全集](workbench-ui-interfaces.md) | `workbench-ui`（38 导出子路径：33 TS/JS + 5 CSS） | 查询工作台全量业务视图组件、Environment 注入端口与结构化 `*Props` 字段。 |',
+      '| [共享工作台核心与切片（core & features）接口全集](workbench-interfaces.md) | `workbench-core`、`workbench-features`（6 大业务切片） | 查询无头核心模型、Provider 工厂、宿主注入端口与跨端业务切片签名。 |',
       '| [插件基础设施与 17 第一方插件工具全集](plugin-catalog-and-tools.md) | `packages/plugins/*`（4 包）+ `plugins/*`（17 个第一方插件） | 查询每个插件的 `plugin.json` 权限/位置/激活事件、会话视图、随包 Skill 及 `catalog.ts` 每个工具的 JSON Schema 参数表。 |',
       '| [Go 平台内核、跨端通信与宿主应用 API 全集](platform-and-contracts-api.md) | `agent-contracts`、`agent-platform`（15 Go 子包）、`communication`（5 包）、`foundation`（4 包）、`apps/*`、`mcp-servers/*` | 查询 Go 内核全部 15 个子包公开函数/结构体、跨端协议 SDK、基础原语库与应用入口 API。 |',
       '| [全仓业务源文件归属总账](source-file-inventory.md) | 全部 49 个模块 + 原生 SwiftPM 工程的逐文件清单 | 逐目录核对每一个非测试源码文件的归属模块与对应 `ARCHITECTURE.md` 入口，确保 100% 代码覆盖无死角。 |',
@@ -402,17 +407,34 @@ export function renderReferenceDocs(
   }
   out.set('ui-component-interfaces.md', uiLines.join('\n').trimEnd() + '\n')
 
-  // 3. workbench-interfaces.md
-  const wbLines: string[] = [
+  // 3a. workbench-ui-interfaces.md
+  const wbUiLines: string[] = [
     digestHeader,
-    '# 共享工作台（Workbench）接口与业务切片端口全集',
+    '# 共享工作台视图库（`workbench-ui`）接口与 Props 全集',
     '',
-    `本卷完整收录 \`packages/workbench/{core,features,ui}\` 的全部公开子路径、导出的业务组件与工厂函数签名，以及 Environment / Port / Props 结构化字段定义。跨包协作与切片状态不变量见各包 \`ARCHITECTURE.md\`${hasWorkbenchSubsystemDoc ? ` 与 ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}。`,
+    `本卷完整收录 \`packages/workbench/ui\` 的全部公开导出子路径、业务视图组件签名及 Environment / Props 结构化字段定义（零截断）。跨包协作与状态不变量见包内 \`ARCHITECTURE.md\`${hasWorkbenchSubsystemDoc ? ` 与 ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}。`,
     '',
-    `> 返回 [参考全集首页](README.md)${hasWorkbenchSubsystemDoc ? ` · ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}`,
+    `> 返回 [参考全集首页](README.md) · [工作台核心与业务切片接口](workbench-interfaces.md)${hasWorkbenchSubsystemDoc ? ` · ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}`,
     ''
   ]
-  for (const mod of workbenchMods) {
+  for (const mod of workbenchUiMods) {
+    wbUiLines.push(
+      ...renderModuleSection(mod, typesByModule, repoLink, { includeStructuredTypes: true })
+    )
+  }
+  out.set('workbench-ui-interfaces.md', wbUiLines.join('\n').trimEnd() + '\n')
+
+  // 3b. workbench-interfaces.md
+  const wbLines: string[] = [
+    digestHeader,
+    '# 共享工作台核心与业务切片（`workbench-core` & `workbench-features`）接口全集',
+    '',
+    `本卷完整收录 \`packages/workbench/{core,features}\` 的全部公开子路径、Provider 与工厂函数签名，以及宿主注入 Port / 领域模型结构化字段定义（零截断；视图层组件请查阅 [workbench-ui-interfaces.md](workbench-ui-interfaces.md)）。跨包协作见各包 \`ARCHITECTURE.md\`${hasWorkbenchSubsystemDoc ? ` 与 ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}。`,
+    '',
+    `> 返回 [参考全集首页](README.md) · [工作台视图库接口](workbench-ui-interfaces.md)${hasWorkbenchSubsystemDoc ? ` · ${repoLink('docs/architecture/subsystems/workbench.md', '工作台子系统手册')}` : ''}`,
+    ''
+  ]
+  for (const mod of workbenchCoreAndFeaturesMods) {
     wbLines.push(
       ...renderModuleSection(mod, typesByModule, repoLink, { includeStructuredTypes: true })
     )
