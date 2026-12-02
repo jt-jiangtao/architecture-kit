@@ -297,10 +297,21 @@ export function renderReferenceDocs(
   const digestHeader = `${REFERENCE_DIGEST_HEADER_PREFIX}${digest} -->`
   const repoLink = makeRootRelHelper(refDir)
 
+  const moduleById = new Map(graph.modules.map((m) => [m.id, m]))
   const typesByModule = new Map<string, TypePage[]>()
   for (const tp of [...graph.types].sort(
     (a, b) => compareStrings(a.name, b.name) || compareStrings(a.file, b.file)
   )) {
+    if (tp.fields.length === 0 || tp.kind === 'function') continue
+    const ownerMod = moduleById.get(tp.moduleId)
+    if (
+      ownerMod &&
+      ownerMod.dir !== '.' &&
+      tp.file !== ownerMod.dir &&
+      !tp.file.startsWith(ownerMod.dir + '/')
+    ) {
+      continue
+    }
     const list = typesByModule.get(tp.moduleId) ?? []
     list.push(tp)
     typesByModule.set(tp.moduleId, list)
@@ -325,7 +336,10 @@ export function renderReferenceDocs(
   )
 
   const totalApis = modsSorted.reduce((acc, m) => acc + m.apis.length, 0)
-  const totalStructuredTypes = graph.types.filter((t) => t.fields.length > 0).length
+  const totalStructuredTypes = [...typesByModule.values()].reduce(
+    (acc, list) => acc + list.length,
+    0
+  )
   const totalPluginTools = firstPartyPluginMods.reduce(
     (acc, m) => acc + (m.pluginDetails?.tools.length ?? 0),
     0
