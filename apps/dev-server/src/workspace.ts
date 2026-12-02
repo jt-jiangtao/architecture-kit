@@ -52,7 +52,6 @@ export async function initDocs(
     domainSections.push(rows.join('\n'))
   }
 
-  const pointerRel = ref(join(config.storage.root, 'architecture/current.json'))
   const text = [
     '# 架构工作区',
     '本仓库统一采用标准三件套组织架构与开发规范：`AGENTS.md`（目录级行动红线）、`ARCHITECTURE.md`（模块边界、数据流、代码地图与关键不变量）以及公开接口标准注释 / `docs/adr/`。模块依赖、公开契约与门禁规则由 `architecture-kit` 从源码与工程配置自动编译。',
@@ -66,7 +65,7 @@ export async function initDocs(
       `    ${cli} mcp${args}`
     ].join('\n\n'),
     'Agent 在修改代码前，可调用 CLI `architecture context <path...>` 或 MCP `get_change_context` 一次性获取目标路径所属模块、下游消费者、命中的 `layers/gates` 架构红线与最小验证命令；通过 `search_architecture`、`list_modules`、`get_module`、`read_doc`、`lookup_symbol`、`lookup_type` 按需下钻。',
-    `[本机预览](http://127.0.0.1:4192/) 在 \`watch\` 运行期间可用。[最近发布指针](${pointerRel}) 指向 \`${config.storage.root}/architecture/<runId>/<roundId>/${config.storage.output}/site/\`（内含静态门户、\`llms.txt\` 与 \`agent/modules/<id>.md\` 模块作战卡）。`
+    `本机预览地址 \`http://127.0.0.1:4192/\` 在 \`watch\` 运行期间可用。最近发布指针 \`${config.storage.root}/architecture/current.json\` 指向 \`${config.storage.root}/architecture/<runId>/<roundId>/${config.storage.output}/site/\`（内含静态门户、\`llms.txt\` 与 \`agent/modules/<id>.md\` 模块作战卡）。`
   ].join('\n\n')
 
   const readmePath = join(dir, 'README.md')

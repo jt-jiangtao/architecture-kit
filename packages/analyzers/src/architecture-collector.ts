@@ -127,9 +127,14 @@ function buildSubpathsForModule(mod: ScanEntry, facts?: FactSnapshot | undefined
 }
 
 async function readManifestDescription(root: string, mod: ScanEntry): Promise<string> {
-  if (mod.kind !== 'ts') return ''
+  const pkgManifest =
+    mod.kind === 'ts'
+      ? mod.manifest
+      : mod.dir === '.'
+        ? 'package.json'
+        : posix.join(mod.dir, 'package.json')
   try {
-    const pkg = JSON.parse(await readFile(join(root, mod.manifest), 'utf8')) as {
+    const pkg = JSON.parse(await readFile(join(root, pkgManifest), 'utf8')) as {
       description?: unknown
     }
     if (typeof pkg.description === 'string' && pkg.description.trim()) {

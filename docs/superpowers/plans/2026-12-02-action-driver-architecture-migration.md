@@ -64,13 +64,13 @@
 **Interfaces:**
 - Consumes Task 1 `architecture-kit` v2 build; produces a repository with `0` `*.architecture-kit.*` files and `0` `lintArchitectureDocs` errors/warnings (except any governance doc links updated in Task 3).
 
-- [ ] **CODE-2:**
+- [x] **CODE-2:**
   - Rename the 5 `registry.architecture-kit.json` files to `component-registry.json`; update `packages/ui/components/package.json` (`"./catalog"`) and `scripts/analysis/{audit-codex-foundation-parity,build-codex-component-inventory,product-localization-inventory,sync-codex-component-catalog}.mjs`.
   - Read existing `README.architecture-kit.md` + source layout for the 15 core packages/processes, write clean `ARCHITECTURE.md` files (`<= 150` lines each), verify `GLOSSARY.md` covers `terminology.architecture-kit.md`, merge the 2 leaf `ARCHITECTURE.md` files into `apps/web/ARCHITECTURE.md` and `packages/workbench/features/ARCHITECTURE.md`, and clean sludge/line-count in the 5 flagged `ARCHITECTURE.md` files.
   - Add concise 1-sentence `description` fields to public `packages/*/*/package.json` (and `plugins/*/package.json` where missing), then delete all 160 `*.architecture-kit.md` files and the 2 merged leaf `ARCHITECTURE.md` files.
-- [ ] **VERIFY-2:**
+- [x] **VERIFY-2:**
   - Run `PATH="/opt/homebrew/bin:$PATH" node bin/architecture-kit.mjs gate run --only package-exports --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` (Expected: PASS).
-- [ ] **TEST-2:**
+- [x] **TEST-2:**
   - Run `PATH="/opt/homebrew/bin:$PATH" node bin/architecture-kit.mjs architecture check --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` and confirm `legacy-doc-filename = 0`, `no-leaf-component-doc-sprawl = 0`, `no-changelog-sludge = 0`, `architecture-doc-line-budget = 0`, `public-module-missing-summary = 0`.
 
 ---
@@ -86,15 +86,15 @@
 **Interfaces:**
 - Consumes Task 2 migrated `ARCHITECTURE.md` & `component-registry.json` paths; produces zero broken links, active `architecture-docs` gate check, `pnpm kit:check` / `pnpm kit:context` scripts, and configured `architecture-kit` MCP server in `.mcp.json` & `.codex/config.toml`.
 
-- [ ] **CODE-3:**
+- [x] **CODE-3:**
   - Update all references to `*.architecture-kit.*` across `AGENTS.md`, `docs/{governance,development,architecture}/*.md`, and `scripts/analysis/*` to point to the v2 `ARCHITECTURE.md`, `component-registry.json`, `GLOSSARY.md`, or source entrypoints, and update workflow instructions in `AGENTS.md` & `coding-rules.md` to reference `ARCHITECTURE.md` + `pnpm kit:context` / MCP `get_change_context`.
   - Add `"architecture-docs"` builtin check to `config/quality/kit-gates.json` and `"kit:check"` / `"kit:context"` scripts to `package.json`.
   - Update `scripts/lib/codex-development.mjs` (`renderConfig` & `renderMcpConfig`), `config/agent-development/mcp.example.json`, and `config/agent-development/codex.config.example.toml` to register `architecture-kit` MCP (`command = "<REPO_ROOT>/node_modules/.bin/architecture-kit"`, `args = ["architecture", "mcp", "--config", "<REPO_ROOT>/architecture-kit.config.json"]`).
   - Run `architecture-kit architecture init-docs --force --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` and `pnpm --dir /Users/jiangtao/coding/action-driver codex:configure`.
-- [ ] **VERIFY-3:**
+- [x] **VERIFY-3:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver codex:check` (Expected: exit 0).
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver kit:check` (Expected: PASS, 0 errors, 0 warnings).
-- [ ] **TEST-3:**
+- [x] **TEST-3:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver docs:check -- --all` (Expected: exit 0, 0 broken links via `lychee`).
 
 ---
@@ -108,10 +108,10 @@
 **Interfaces:**
 - Consumes Tasks 1–3; verifies end-to-end `pnpm kit:generate`, `gate run --only architecture-docs`, `kit:context`, live stdio MCP tool calls against `action-driver`'s generated v2 graph, and independent read-only review.
 
-- [ ] **CODE-4:**
+- [x] **CODE-4:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver kit:generate` to compile the v2 polyglot graph, static HTML5/SVG portal, `llms.txt`, `llms-full.txt`, and `site/agent/modules/*.md`.
-- [ ] **VERIFY-4:**
+- [x] **VERIFY-4:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" node bin/architecture-kit.mjs gate run --only validate-config,package-exports,architecture-docs --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` (Expected: PASS, 3/3 passed).
   - Verify `git -C /Users/jiangtao/coding/action-driver grep -n "architecture-kit\.\(md\|json\|c4\|likec4\)"` returns empty across tracked/working files (except historical archived `openspec/changes/archive/**` if any).
-- [ ] **TEST-4:**
+- [x] **TEST-4:**
   - Run a Node MCP stdio client verification against `action-driver`'s published snapshot testing `list_modules` (confirming TS + all 7 Go modules + standalone MCP servers), `get_change_context` (TS & Go paths), `search_architecture`, and `lookup_type`, then dispatch an independent read-only `research` subagent review.

@@ -88,6 +88,7 @@ export function extractMarkdownMeta(
 
     if (
       !trimmed ||
+      /^(?:[-*_]\s*){3,}$/.test(trimmed) ||
       trimmed.startsWith('>') ||
       trimmed.startsWith('|') ||
       trimmed.startsWith('![') ||
