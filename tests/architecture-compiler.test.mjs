@@ -425,3 +425,223 @@ test('lintArchitectureDocs enforces all 7 hygiene rules while ignoring code fenc
   assert.equal(gateRes.ok, false)
   assert.equal(gateRes.exitCode, 1)
 })
+
+test('plugin AST extraction, nearest sub-architecture context, reference suite generation, and error-correcting doc checks', async (t) => {
+  const { root, put, gateConfig } = await createPolyglotRepo(t)
+
+  // Add native plugin with catalog.ts (imported limits + helper + map + cloud connector) and session-renderer plugin
+  await put(
+    'plugins/memory/package.json',
+    JSON.stringify({ name: '@demo/memory-plugin', description: 'Memory plugin' })
+  )
+  await put(
+    'plugins/memory/plugin.json',
+    JSON.stringify({
+      id: 'memory',
+      version: '1.0.0',
+      providesTo: ['local'],
+      placement: { locations: ['local-workspace'], preferred: 'local-workspace' },
+      activation: ['onTool:tools/local/memory/write'],
+      requires: ['host.storage.workspace'],
+      contributions: [{ kind: 'tool', id: 'tools/local/memory/write', modelName: 'memory-write' }],
+      contextProviders: [{ id: 'memory.index', kinds: ['memory'], maxOutputBytes: 16384 }]
+    })
+  )
+  await put(
+    'plugins/memory/src/limits.ts',
+    'export const MEM_LIMITS = { maxBody: 65536 } as const\n'
+  )
+  await put(
+    'plugins/memory/src/catalog.ts',
+    [
+      'import { MEM_LIMITS } from "./limits.js"',
+      'function makeReadTool() {',
+      '  return {',
+      '    id: "tools/local/memory/read",',
+      '    modelName: "memory-read",',
+      '    version: 1,',
+      '    description: "Search memory entries.",',
+      '    inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 512 } }, required: ["query"] },',
+      '    risk: "low",',
+      '    sideEffects: { filesystem: "read", network: false },',
+      '    timeoutMs: 15000',
+      '  }',
+      '}',
+      'export const catalog = {',
+      '  tools: [',
+      '    makeReadTool(),',
+      '    {',
+      '      id: "tools/local/memory/write",',
+      '      modelName: "memory-write",',
+      '      description: "Write memory topic.",',
+      '      inputSchema: {',
+      '        type: "object",',
+      '        properties: {',
+      '          action: { type: "string", enum: ["create", "delete"] },',
+      '          body: { type: "string", maxLength: MEM_LIMITS.maxBody }',
+      '        },',
+      '        required: ["action"]',
+      '      },',
+      '      risk: "medium",',
+      '      timeoutMs: 15000',
+      '    }',
+      '  ],',
+      '  skills: []',
+      '}'
+    ].join('\n')
+  )
+  await put('plugins/memory/skills/memory-guide/SKILL.md', '# Memory Skill\n')
+
+  await put(
+    'plugins/session-stats/package.json',
+    JSON.stringify({ name: '@demo/session-stats', description: 'Session stats renderer' })
+  )
+  await put(
+    'plugins/session-stats/session-renderer.json',
+    JSON.stringify({
+      id: 'session-stats',
+      version: '1.0.0',
+      renderer: 'statistics.v1',
+      localizations: { 'zh-CN': { name: '统计', description: '按轮次统计耗时' } }
+    })
+  )
+  await put('plugins/session-stats/ui/contribution.ts', 'export const statsView = true\n')
+
+  const { graph } = await collectArchitectureGraph(root, { gate: gateConfig })
+  const memMod = graph.modules.find((m) => m.id === 'memory-plugin')
+  assert.ok(memMod?.pluginDetails)
+  assert.equal(memMod.pluginDetails.kind, 'native-plugin')
+  assert.deepEqual(memMod.pluginDetails.requires, ['host.storage.workspace'])
+  assert.deepEqual(memMod.pluginDetails.skills, ['plugins/memory/skills/memory-guide/SKILL.md'])
+  assert.equal(memMod.pluginDetails.tools.length, 2)
+  const writeTool = memMod.pluginDetails.tools.find((tl) => tl.id === 'tools/local/memory/write')
+  assert.ok(writeTool)
+  assert.equal(writeTool.properties.find((p) => p.name === 'body')?.constraints, 'maxLength=65536')
+
+  const statsMod = graph.modules.find((m) => m.id === 'session-stats')
+  assert.ok(statsMod?.pluginDetails)
+  assert.equal(statsMod.pluginDetails.kind, 'session-renderer')
+  assert.equal(statsMod.pluginDetails.sessionViews[0]?.id, 'statistics.v1')
+
+  // Nearest sub-architecture doc resolution in resolveChangeContext
+  const subCtx = await resolveChangeContext({
+    root,
+    paths: ['packages/agent/platform/harness/service/turn.go'],
+    graph,
+    gate: gateConfig
+  })
+  assert.equal(
+    subCtx.modules[0]?.architectureDoc,
+    'packages/agent/platform/harness/ARCHITECTURE.md'
+  )
+  assert.ok(subCtx.modules[0]?.documents.includes('packages/agent/platform/ARCHITECTURE.md'))
+
+  // Error-correcting doc linter checks
+  await put(
+    'README.md',
+    [
+      '# Demo Repo',
+      '',
+      'Valid line ref: `apps/cli/main.go:1-5`, glob `apps/*`, placeholder `plugins/<name>/src/catalog.ts`, local secret `config/secrets/local.env`.',
+      'Historical note: 旧路径 `apps/legacy-removed/index.ts` 已下线。',
+      'Broken path claim: see `apps/cli/nonexistent-handler.go` and ticket ACT-99 in README.'
+    ].join('\n')
+  )
+
+  const strictCheck = await lintArchitectureDocs(root, '.architecture-kit', {
+    requireAllModuleArchitectureDocs: true,
+    verifyInlineCodePaths: true,
+    checkReadmeSludge: true,
+    referenceDocsDir: 'docs/architecture/reference'
+  })
+  assert.equal(strictCheck.ok, false)
+  const ruleIds = new Set(strictCheck.findings.map((f) => f.ruleId))
+  assert.ok(ruleIds.has('missing-module-architecture-doc'))
+  assert.ok(ruleIds.has('broken-inline-code-path'))
+  assert.ok(ruleIds.has('no-changelog-sludge'))
+  assert.ok(ruleIds.has('stale-reference-doc'))
+  assert.equal(
+    strictCheck.findings.some(
+      (f) => f.ruleId === 'broken-inline-code-path' && f.message.includes('legacy-removed')
+    ),
+    false
+  )
+  assert.equal(
+    strictCheck.findings.some(
+      (f) => f.ruleId === 'broken-inline-code-path' && f.message.includes('main.go')
+    ),
+    false
+  )
+
+  // Fix missing ARCHITECTURE.md files & README errors, configure root docsPolicy, run CLI generate + gate run
+  const discovered = await discoverModules(root, '.architecture-kit')
+  for (const m of discovered) {
+    const archRel = `${m.dir}/ARCHITECTURE.md`
+    try {
+      readFileSync(join(root, archRel))
+    } catch {
+      await put(archRel, `# ${m.id}\n\nArchitecture summary for ${m.name}.\n`)
+    }
+  }
+  await put('README.md', '# Demo Repo\n\nEntrypoint at `apps/cli/main.go:1-5`.\n')
+  await put(
+    'config/quality/kit-gates.json',
+    JSON.stringify({
+      enabled: true,
+      defaultProfile: 'local',
+      checks: [
+        {
+          id: 'architecture-docs',
+          group: 'guards',
+          required: true,
+          profiles: ['local'],
+          kind: 'builtin',
+          builtin: 'architecture-docs'
+        }
+      ]
+    })
+  )
+  await put(
+    'architecture-kit.config.json',
+    JSON.stringify({
+      schemaVersion: 1,
+      storage: { root: '.architecture-kit', output: 'output' },
+      gate: 'config/quality/kit-gates.json',
+      docsPolicy: {
+        requireAllModuleArchitectureDocs: true,
+        verifyInlineCodePaths: true,
+        checkReadmeSludge: true,
+        referenceDocsDir: 'docs/architecture/reference'
+      }
+    })
+  )
+
+  const cliBin = join(process.cwd(), 'bin/architecture-kit.mjs')
+  execFileSync(process.execPath, [cliBin, 'architecture', 'generate'], { cwd: root })
+
+  const cleanCheck = await lintArchitectureDocs(root, '.architecture-kit', {
+    requireAllModuleArchitectureDocs: true,
+    verifyInlineCodePaths: true,
+    checkReadmeSludge: true,
+    referenceDocsDir: 'docs/architecture/reference'
+  })
+  assert.equal(cleanCheck.ok, true, JSON.stringify(cleanCheck.findings))
+
+  // Verify gate run --only architecture-docs honors root docsPolicy and catches drift after source mutation
+  execFileSync(
+    process.execPath,
+    [cliBin, 'gate', 'run', '--only', 'architecture-docs', '--profile', 'local'],
+    { cwd: root }
+  )
+  await put(
+    'plugins/memory/src/limits.ts',
+    'export const MEM_LIMITS = { maxBody: 131072 } as const\n'
+  )
+  assert.throws(() =>
+    execFileSync(
+      process.execPath,
+      [cliBin, 'gate', 'run', '--only', 'architecture-docs', '--profile', 'local'],
+      { cwd: root, stdio: 'pipe' }
+    )
+  )
+})

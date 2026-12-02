@@ -283,6 +283,7 @@ export const RootConfigSchema = z.strictObject({
       optimize: localPathSchema('flows.optimize').optional()
     })
     .optional(),
+  docsPolicy: ArchitectureDocsPolicySchema.optional(),
   gate: localPathSchema('gate').optional(),
   agent: localPathSchema('agent').optional(),
   profile: nonemptyString('profile').optional(),
@@ -488,6 +489,7 @@ async function parseRoot(file: string, registry: ProfileRegistry) {
     root,
     storage,
     flowFiles,
+    rootDocsPolicy: raw.docsPolicy,
     gateFile: raw.gate,
     agentFile: raw.agent,
     inputPaths,
@@ -604,6 +606,7 @@ export async function loadConfig(
     root,
     storage,
     flowFiles,
+    rootDocsPolicy,
     gateFile,
     agentFile,
     inputPaths,
@@ -622,7 +625,7 @@ export async function loadConfig(
         flows.architecture = {
           enabled: true,
           outputs: [...outputs],
-          docsPolicy: resolveArchitectureDocsPolicy(),
+          docsPolicy: resolveArchitectureDocsPolicy(rootDocsPolicy),
           ...(modules && modules.length ? { modules } : {})
         }
         continue
@@ -641,14 +644,39 @@ export async function loadConfig(
     } else {
       const c = parseSchema(ArchitectureConfigSchema, raw, 'architecture')
       const modules = discover ? await discover(root, storage.root, inputFile) : undefined
+      const mergedPolicyRaw =
+        c.docsPolicy !== undefined || rootDocsPolicy !== undefined
+          ? { ...(c.docsPolicy ?? {}), ...(rootDocsPolicy ?? {}) }
+          : undefined
       flows.architecture = {
         enabled: c.enabled,
         outputs: c.outputs,
-        docsPolicy: resolveArchitectureDocsPolicy(c.docsPolicy),
+        docsPolicy: resolveArchitectureDocsPolicy(mergedPolicyRaw),
         ...(modules && modules.length ? { modules } : {})
       }
     }
     if (only && !flows[name]?.enabled) invalid(name, 'flow disabled')
+  }
+  if (only === 'gate' && !flows.architecture) {
+    let flowDocsPolicy: unknown
+    if (flowFiles.architecture) {
+      const ref = await inputFile(flowFiles.architecture, 'flows.architecture')
+      const rawArch = await readJson(
+        activeProfile ? activeProfile.resolveResource(ref) : resolve(root, ref)
+      )
+      const parsedArch = parseSchema(ArchitectureConfigSchema, rawArch, 'architecture')
+      flowDocsPolicy = parsedArch.docsPolicy
+    }
+    if (flowDocsPolicy !== undefined || rootDocsPolicy !== undefined) {
+      flows.architecture = {
+        enabled: true,
+        outputs: [...outputs],
+        docsPolicy: resolveArchitectureDocsPolicy({
+          ...(flowDocsPolicy as Record<string, unknown> | undefined),
+          ...(rootDocsPolicy ?? {})
+        })
+      }
+    }
   }
   if (activeProfile && flows.cleanup) {
     flows.cleanup.allowApply = allowApply

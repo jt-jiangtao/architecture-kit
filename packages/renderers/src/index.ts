@@ -4,6 +4,7 @@ import { architectureRenderer } from './site-html.js'
 
 export * from './markdown.js'
 export * from './agent-artifacts.js'
+export * from './reference-docs.js'
 export * from './svg-graph.js'
 export * from './sarif.js'
 export * from './site-html.js'

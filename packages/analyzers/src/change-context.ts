@@ -144,6 +144,19 @@ export async function resolveChangeContext(options: {
       }
       const mergedDocs = [...new Set([...mod.documents, ...ancestorDocs])]
 
+      // Prefer the deepest matching sub-architecture doc when all matchedPaths sit inside a documented subpackage/process
+      const candidateSubArchDocs = mod.documents
+        .filter((d) => d.endsWith('/ARCHITECTURE.md') && d !== mod.architectureDoc)
+        .sort((a, b) => b.length - a.length)
+      let resolvedArchitectureDoc = mod.architectureDoc
+      for (const subDoc of candidateSubArchDocs) {
+        const subDir = posix.dirname(subDoc)
+        if (paths.some((p) => p === subDir || p.startsWith(subDir + '/'))) {
+          resolvedArchitectureDoc = subDoc
+          break
+        }
+      }
+
       return {
         id: mod.id,
         name: mod.name,
@@ -153,7 +166,9 @@ export async function resolveChangeContext(options: {
         matchedPaths: [...paths].sort(compareStrings),
         dependsOn: mod.dependsOn,
         usedBy: mod.usedBy,
-        ...(mod.architectureDoc !== undefined ? { architectureDoc: mod.architectureDoc } : {}),
+        ...(resolvedArchitectureDoc !== undefined
+          ? { architectureDoc: resolvedArchitectureDoc }
+          : {}),
         ...(mod.agentsDoc !== undefined ? { agentsDoc: mod.agentsDoc } : {}),
         documents: mergedDocs,
         exportedSymbolsInMatchedPaths: [...new Set(exportedSymbols)]

@@ -52,9 +52,18 @@ export async function initDocs(
     domainSections.push(rows.join('\n'))
   }
 
+  const refDocsDir = config.flows.architecture?.docsPolicy?.referenceDocsDir
+  const refSection = refDocsDir
+    ? [
+        '## 代码级接口与源文件参考全集',
+        `全量公开 API、组件 \`Props\` 字段、17 插件工具 Schema 与源文件归属总账见 [${posix.join(refDocsDir, 'README.md')}](${ref(posix.join(refDocsDir, 'README.md'))})。`
+      ]
+    : []
+
   const text = [
     '# 架构工作区',
     '本仓库统一采用标准三件套组织架构与开发规范：`AGENTS.md`（目录级行动红线）、`ARCHITECTURE.md`（模块边界、数据流、代码地图与关键不变量）以及公开接口标准注释 / `docs/adr/`。模块依赖、公开契约与门禁规则由 `architecture-kit` 从源码与工程配置自动编译。',
+    ...refSection,
     ...(domainSections.length > 0 ? ['## 模块目录', ...domainSections] : []),
     '## 常用命令（人类与 Agent 共用）',
     [

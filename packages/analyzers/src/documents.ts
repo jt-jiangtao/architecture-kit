@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, posix } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import {
   compareStrings,
+  REFERENCE_DIGEST_HEADER_PREFIX,
   type ArchitectureDecision,
   type ArchitectureDoc,
   type ArchitectureDocKind
@@ -152,6 +153,14 @@ export function isPermittedArchitectureDocLocation(
     return true
   }
 
+  // Standalone MCP / plugin sub-engine boundary
+  if (/^mcp-servers\/[^/]+\/(?:engine|editor|native\/[^/]+)\/ARCHITECTURE\.md$/.test(fileRel)) {
+    return true
+  }
+  if (/^plugins\/[^/]+\/renderer\/ARCHITECTURE\.md$/.test(fileRel)) {
+    return true
+  }
+
   // 1st-level Go domain/subpackage (<goModuleDir>/<domain>/ARCHITECTURE.md) or Go binary (<goModuleDir>/cmd/<bin>/ARCHITECTURE.md)
   const parentDir = posix.dirname(dir)
   const grandParentDir = posix.dirname(parentDir)
@@ -248,6 +257,9 @@ export async function collectArchitectureDocs(
     const full = join(root, file)
     if ((await realpath(full).catch(() => null)) !== full) continue
     const body = (await readFile(full, 'utf8')).replaceAll('\r\n', '\n')
+    if (inSystemArch && body.startsWith(REFERENCE_DIGEST_HEADER_PREFIX) && base !== 'README.md') {
+      continue
+    }
     const lineCount = body.length === 0 ? 0 : body.replace(/\n$/, '').split('\n').length
 
     if (inAdr) {

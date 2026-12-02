@@ -7,6 +7,17 @@ export const DEFAULT_ARCHITECTURE_FORBID_PATTERNS = Object.freeze([
   '未新增.*单元测试'
 ])
 
+export const REFERENCE_DOC_FILENAMES = Object.freeze([
+  'README.md',
+  'ui-component-interfaces.md',
+  'workbench-interfaces.md',
+  'plugin-catalog-and-tools.md',
+  'platform-and-contracts-api.md',
+  'source-file-inventory.md'
+] as const)
+
+export const REFERENCE_DIGEST_HEADER_PREFIX = '<!-- architecture-kit-source-digest: '
+
 export const ArchitectureDocsPolicySchema = z.strictObject({
   maxArchitectureLines: z.number().int().positive().default(200),
   maxLayer2AgentsLines: z.number().int().positive().default(120),
@@ -14,7 +25,11 @@ export const ArchitectureDocsPolicySchema = z.strictObject({
   forbidPatterns: z
     .array(z.string().min(1))
     .default(() => [...DEFAULT_ARCHITECTURE_FORBID_PATTERNS]),
-  requirePublicPackageSummary: z.boolean().default(false)
+  requirePublicPackageSummary: z.boolean().default(false),
+  requireAllModuleArchitectureDocs: z.boolean().default(false),
+  verifyInlineCodePaths: z.boolean().default(false),
+  checkReadmeSludge: z.boolean().default(false),
+  referenceDocsDir: z.string().min(1).optional()
 })
 
 export const DEFAULT_ARCHITECTURE_DOCS_POLICY: z.infer<typeof ArchitectureDocsPolicySchema> =
@@ -23,7 +38,10 @@ export const DEFAULT_ARCHITECTURE_DOCS_POLICY: z.infer<typeof ArchitectureDocsPo
     maxLayer2AgentsLines: 120,
     maxRootAgentsLines: 250,
     forbidPatterns: [...DEFAULT_ARCHITECTURE_FORBID_PATTERNS],
-    requirePublicPackageSummary: false
+    requirePublicPackageSummary: false,
+    requireAllModuleArchitectureDocs: false,
+    verifyInlineCodePaths: false,
+    checkReadmeSludge: false
   })
 
 export const ModuleSubpathSchema = z.object({
@@ -94,6 +112,74 @@ export const TypePageSchema = z.object({
   )
 })
 
+export const PluginToolPropertySchema = z.object({
+  name: z.string(),
+  type: z.string(),
+  required: z.boolean(),
+  constraints: z.string().optional(),
+  description: z.string().optional()
+})
+
+export const PluginToolSpecSchema = z.object({
+  id: z.string(),
+  modelName: z.string().optional(),
+  version: z.number().optional(),
+  description: z.string(),
+  risk: z.string().optional(),
+  timeoutMs: z.number().optional(),
+  sideEffects: z.string().optional(),
+  requiredParams: z.array(z.string()).default([]),
+  properties: z.array(PluginToolPropertySchema).default([])
+})
+
+export const PluginManifestDetailsSchema = z.object({
+  kind: z.enum(['native-plugin', 'session-renderer']),
+  pluginId: z.string(),
+  version: z.string(),
+  entry: z.string().optional(),
+  catalogFile: z.string().optional(),
+  providesTo: z.array(z.string()).default([]),
+  placement: z
+    .object({
+      locations: z.array(z.string()),
+      preferred: z.string().optional()
+    })
+    .optional(),
+  activation: z.array(z.string()).default([]),
+  requires: z.array(z.string()).default([]),
+  contributions: z
+    .array(
+      z.object({
+        kind: z.string(),
+        id: z.string(),
+        modelName: z.string().optional()
+      })
+    )
+    .default([]),
+  contextProviders: z
+    .array(
+      z.object({
+        id: z.string(),
+        kinds: z.array(z.string()),
+        maxOutputBytes: z.number().optional(),
+        capability: z.string().optional()
+      })
+    )
+    .default([]),
+  tools: z.array(PluginToolSpecSchema).default([]),
+  skills: z.array(z.string()).default([]),
+  sessionViews: z
+    .array(
+      z.object({
+        id: z.string(),
+        slot: z.string().optional(),
+        titleKey: z.string().optional(),
+        entry: z.string().optional()
+      })
+    )
+    .default([])
+})
+
 export const ArchitectureModuleNodeSchema = z.object({
   id: z.string(),
   c4Id: z.string(),
@@ -114,7 +200,9 @@ export const ArchitectureModuleNodeSchema = z.object({
   verifyCommands: z.array(z.string()),
   architectureDoc: z.string().optional(),
   agentsDoc: z.string().optional(),
-  documents: z.array(z.string())
+  documents: z.array(z.string()),
+  sources: z.array(z.string()).default([]),
+  pluginDetails: PluginManifestDetailsSchema.optional()
 })
 
 export const ArchitectureDomainSchema = z.object({
@@ -168,6 +256,7 @@ export const ArchitectureGraphSchema = z.object({
   revision: z.string(),
   dirty: z.boolean(),
   repository: z.string().optional(),
+  sourceDigest: z.string().optional(),
   domains: z.array(ArchitectureDomainSchema),
   modules: z.array(ArchitectureModuleNodeSchema),
   relations: z.array(ArchitectureRelationSchema),
@@ -185,7 +274,10 @@ export const ArchitectureDocRuleIdSchema = z.enum([
   'no-changelog-sludge',
   'no-leaf-component-doc-sprawl',
   'broken-doc-code-link',
-  'public-module-missing-summary'
+  'public-module-missing-summary',
+  'missing-module-architecture-doc',
+  'broken-inline-code-path',
+  'stale-reference-doc'
 ])
 
 export const ArchitectureDocFindingSchema = z.object({
@@ -260,6 +352,9 @@ export const ArchitectureSearchResultSchema = z.object({
 })
 
 export type ArchitectureDocsPolicy = z.infer<typeof ArchitectureDocsPolicySchema>
+export type PluginToolProperty = z.infer<typeof PluginToolPropertySchema>
+export type PluginToolSpec = z.infer<typeof PluginToolSpecSchema>
+export type PluginManifestDetails = z.infer<typeof PluginManifestDetailsSchema>
 export type ModuleSubpath = z.infer<typeof ModuleSubpathSchema>
 export type ModuleApiKind = z.infer<typeof ModuleApiKindSchema>
 export type ModuleApi = z.infer<typeof ModuleApiSchema>

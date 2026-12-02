@@ -1,10 +1,10 @@
 import { parseArgs } from 'node:util'
-import { relative, resolve, join, isAbsolute, sep, dirname } from 'node:path'
+import { relative, resolve, join, isAbsolute, sep, dirname, posix } from 'node:path'
 import { existsSync } from 'node:fs'
-import { readFile, realpath } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { ARCHITECTURE_KIT_VERSION } from '@architecture-kit/core-ir'
+import { ARCHITECTURE_KIT_VERSION, type ArchitectureGraph } from '@architecture-kit/core-ir'
 import {
   DI_TOKENS,
   type ArchitectureCollectorPort,
@@ -15,6 +15,7 @@ import {
 } from '@architecture-kit/ports'
 import { loadConfig, initConfig, workspaceLocation } from '@architecture-kit/config'
 import {
+  inputPaths as listRepoInputPaths,
   lintArchitectureDocs,
   resolveChangeContext,
   type collectFacts,
@@ -24,7 +25,8 @@ import { generate, publishArchitectureModule } from '@architecture-kit/flow-arch
 import { check, renderTasks } from '@architecture-kit/flow-cleanup'
 import {
   renderArchitectureCheckMarkdown,
-  renderChangeContextMarkdown
+  renderChangeContextMarkdown,
+  renderReferenceDocs
 } from '@architecture-kit/renderers'
 import {
   writeEvidence,
@@ -625,6 +627,51 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         (canPublishPreview && !canPublishPreview())
       )
         throw new Error('Module inputs changed during generation')
+
+      const refDocsDir = config.flows.architecture.docsPolicy?.referenceDocsDir
+      if (!canPublishPreview && refDocsDir) {
+        const targetRefRoot = resolve(root, refDocsDir)
+        if (!targetRefRoot.startsWith(root + sep)) {
+          throw new Error(`referenceDocsDir escapes repository root: ${refDocsDir}`)
+        }
+        const compiledGraph = JSON.parse(
+          await readFile(join(round.output, moduleArtifacts.graph), 'utf8')
+        ) as ArchitectureGraph
+        const allRepoFiles = await listRepoInputPaths(root, config.storage.root)
+        const swiftPackageDirs = allRepoFiles
+          .filter((f) => posix.basename(f) === 'Package.swift')
+          .map((f) => posix.dirname(f))
+          .sort()
+        const extraNativeSources = swiftPackageDirs.map((swiftDir) => {
+          const prefix = swiftDir === '.' ? '' : `${swiftDir}/`
+          const archCandidate = swiftDir === '.' ? 'ARCHITECTURE.md' : `${swiftDir}/ARCHITECTURE.md`
+          const swiftFiles = allRepoFiles
+            .filter(
+              (f) =>
+                f.startsWith(prefix) &&
+                f.endsWith('.swift') &&
+                !f.includes('/Tests/') &&
+                !f.endsWith('Tests.swift') &&
+                f !== `${prefix}Package.swift`
+            )
+            .sort()
+          return {
+            dir: swiftDir,
+            title: swiftDir,
+            ...(allRepoFiles.includes(archCandidate) ? { architectureDoc: archCandidate } : {}),
+            sources: swiftFiles
+          }
+        })
+        const refFiles = renderReferenceDocs(compiledGraph, {
+          referenceDocsDir: refDocsDir,
+          extraNativeSources
+        })
+        await mkdir(targetRefRoot, { recursive: true })
+        for (const [fileName, markdown] of refFiles.entries()) {
+          await writeFile(join(targetRefRoot, fileName), markdown, 'utf8')
+        }
+      }
+
       result = { ...(result as object), moduleArtifacts }
       report +=
         '\n[架构门户](' +

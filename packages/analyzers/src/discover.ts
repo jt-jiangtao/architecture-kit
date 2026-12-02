@@ -345,8 +345,15 @@ export async function discoverModules(
 
     const manifest = await input(manifestRel, 'manifest')
     const pluginRel = dir === '.' ? 'plugin.json' : posix.join(dir, 'plugin.json')
+    const sessionRendererRel =
+      dir === '.' ? 'session-renderer.json' : posix.join(dir, 'session-renderer.json')
     const hasPluginJson = available.has(pluginRel)
-    const pluginManifest = hasPluginJson ? await input(pluginRel, 'plugin') : undefined
+    const hasSessionRendererJson = available.has(sessionRendererRel)
+    const pluginManifest = hasPluginJson
+      ? await input(pluginRel, 'plugin')
+      : hasSessionRendererJson
+        ? await input(sessionRendererRel, 'plugin')
+        : undefined
 
     const exportsList: { target: string; subpath: string }[] = []
     visitExports(data.exports, (target, subpath) => exportsList.push({ target, subpath }))

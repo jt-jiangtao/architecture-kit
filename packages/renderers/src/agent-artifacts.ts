@@ -207,15 +207,56 @@ export function renderModuleAgentCard(
     lines.push('')
   }
 
+  if (mod.pluginDetails) {
+    const pd = mod.pluginDetails
+    lines.push('## Plugin Manifest & Tools', '')
+    lines.push(
+      `- **Kind:** \`${pd.kind}\` · **Plugin ID:** \`${pd.pluginId}\` (\`v${pd.version}\`)`
+    )
+    if (pd.placement) {
+      lines.push(
+        `- **Placement:** ${pd.placement.locations.map((l) => `\`${l}\``).join(', ')}${pd.placement.preferred ? ` (preferred: \`${pd.placement.preferred}\`)` : ''}`
+      )
+    }
+    if (pd.requires.length > 0) {
+      lines.push(
+        `- **Required Host Capabilities:** ${pd.requires.map((r) => `\`${r}\``).join(', ')}`
+      )
+    }
+    if (pd.activation.length > 0) {
+      lines.push(`- **Activation Events:** ${pd.activation.map((a) => `\`${a}\``).join(', ')}`)
+    }
+    if (pd.skills.length > 0) {
+      lines.push(`- **Bundled Skills:** ${pd.skills.map((s) => `\`${s}\``).join(', ')}`)
+    }
+    for (const tool of pd.tools) {
+      const params = tool.properties
+        .map((p) => `${p.name}${p.required ? '' : '?'}: ${p.type}`)
+        .join(', ')
+      lines.push(
+        `- **Tool \`${tool.id}\`** (${tool.modelName ? `model: \`${tool.modelName}\`, ` : ''}params: \`{${params}}\`): ${tool.description}`
+      )
+    }
+    for (const sv of pd.sessionViews) {
+      lines.push(`- **Session View \`${sv.id}\`**${sv.titleKey ? `: ${sv.titleKey}` : ''}`)
+    }
+    lines.push('')
+  }
+
   if (mod.apis.length > 0) {
     lines.push(`## Exported Symbols (${mod.apis.length})`, '')
-    for (const api of mod.apis.slice(0, 80)) {
+    for (const api of mod.apis) {
       lines.push(
         `- \`${api.signature}\` (${api.file}:${api.line})${api.summary ? ` — ${api.summary}` : ''}`
       )
     }
-    if (mod.apis.length > 80) {
-      lines.push(`- ... and ${mod.apis.length - 80} more symbol(s) in \`architecture.graph.json\``)
+    lines.push('')
+  }
+
+  if (mod.sources.length > 0) {
+    lines.push(`## Source Files (${mod.sources.length})`, '')
+    for (const src of mod.sources) {
+      lines.push(`- \`${src}\``)
     }
     lines.push('')
   }
@@ -225,6 +266,14 @@ export function renderModuleAgentCard(
     : undefined
   if (archDoc) {
     lines.push(`## Architecture Notes (\`${archDoc.file}\`)`, '', archDoc.body.trim(), '')
+  }
+
+  const subArchDocs = mod.documents
+    .filter((f) => f !== mod.architectureDoc && f.endsWith('/ARCHITECTURE.md'))
+    .map((f) => graph.documents.find((d) => d.file === f))
+    .filter((d): d is NonNullable<typeof d> => Boolean(d))
+  for (const sd of subArchDocs) {
+    lines.push(`## Subpackage Architecture (\`${sd.file}\`)`, '', sd.body.trim(), '')
   }
 
   return lines.join('\n').trimEnd() + '\n'

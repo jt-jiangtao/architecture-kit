@@ -14,8 +14,10 @@ import {
 import type { ArchitectureCollectorPort, GateConfig, ScanEntry } from '@architecture-kit/ports'
 import { runProcess } from '@architecture-kit/runtime'
 import { discoverModules, toC4Identifier } from './discover.js'
+import { computeReferenceSourceDigest } from './doc-linter.js'
 import { collectArchitectureDocs } from './documents.js'
 import { analyzeGoModule } from './go-analyzer.js'
+import { analyzePluginModule } from './plugin-analyzer.js'
 import { bindRulesToModule, loadRepositoryRules } from './rule-binder.js'
 import { analyzeTsModule, linkTypeReferences } from './type-catalog.js'
 import { collectFacts } from './workspace.js'
@@ -331,6 +333,14 @@ export async function collectArchitectureGraph(
           : mod.dir.split('/').slice(-2).join('/')
     const title = docMeta?.title && docMeta.title !== mod.name ? docMeta.title : defaultTitle
 
+    const subpaths = buildSubpathsForModule(mod, facts)
+    const sourceToSubpath = new Map<string, string>()
+    for (const sp of subpaths) {
+      if (sp.source && !sourceToSubpath.has(sp.source)) {
+        sourceToSubpath.set(sp.source, sp.subpath)
+      }
+    }
+
     let apis: ArchitectureModuleNode['apis'] = []
     const typeIds: string[] = []
 
@@ -340,7 +350,10 @@ export async function collectArchitectureGraph(
       for (const depId of goRes.goDeps) addEdge(mod.id, depId, 'go-require', mod.manifest)
     } else if (!options.skipTypeExtraction) {
       const tsRes = analyzeTsModule(root, mod, sourceUrl)
-      apis = tsRes.apis
+      apis = tsRes.apis.map((api) => {
+        const matchedSubpath = sourceToSubpath.get(api.file)
+        return matchedSubpath && !api.subpath ? { ...api, subpath: matchedSubpath } : api
+      })
       for (const tp of tsRes.types) {
         typeIds.push(tp.id)
         if (!allTypePages.has(tp.id) || tp.moduleId === mod.id) {
@@ -349,8 +362,16 @@ export async function collectArchitectureGraph(
       }
     } else if (options.apiModuleIds?.has(mod.id)) {
       const tsRes = analyzeTsModule(root, mod, sourceUrl, { includeTypes: false })
-      apis = tsRes.apis
+      apis = tsRes.apis.map((api) => {
+        const matchedSubpath = sourceToSubpath.get(api.file)
+        return matchedSubpath && !api.subpath ? { ...api, subpath: matchedSubpath } : api
+      })
     }
+
+    const pluginDetails =
+      mod.kind === 'ts' && !options.skipTypeExtraction
+        ? await analyzePluginModule(root, mod)
+        : undefined
 
     const { rules, verifyCommands } = bindRulesToModule(mod, allRules)
 
@@ -365,7 +386,7 @@ export async function collectArchitectureGraph(
       manifest: mod.manifest,
       summary,
       hasPublicExports: mod.hasPublicExports,
-      subpaths: buildSubpathsForModule(mod, facts),
+      subpaths,
       apis,
       typeIds: typeIds.sort(compareStrings),
       dependsOn: [],
@@ -376,7 +397,9 @@ export async function collectArchitectureGraph(
         ? { architectureDoc: docMeta.architectureDoc }
         : {}),
       ...(docMeta?.agentsDoc !== undefined ? { agentsDoc: docMeta.agentsDoc } : {}),
-      documents: docMeta?.docs ?? []
+      documents: docMeta?.docs ?? [],
+      sources: [...mod.sources].sort(compareStrings),
+      ...(pluginDetails !== undefined ? { pluginDetails } : {})
     })
   }
 
@@ -473,12 +496,17 @@ export async function collectArchitectureGraph(
     }
   }
 
+  const sourceDigest = !options.skipTypeExtraction
+    ? await computeReferenceSourceDigest(root, storageRoot, modules)
+    : undefined
+
   const graph: ArchitectureGraph = {
     schemaVersion: 2,
     mode: preview ? 'preview' : 'commit',
     revision,
     dirty,
     ...(remote ? { repository: remote.repository } : {}),
+    ...(sourceDigest ? { sourceDigest } : {}),
     domains,
     modules: moduleNodes,
     relations,
