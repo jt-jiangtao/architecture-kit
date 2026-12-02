@@ -1,127 +1,504 @@
+import { lstatSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-import ts from 'typescript'
+import { basename, dirname, join, posix } from 'node:path'
 import { parse } from 'yaml'
+import { compareStrings } from '@architecture-kit/core-ir'
 import type { ScanEntry } from '@architecture-kit/ports'
-import { compilerOutputs, inputPaths, visitExports, workspaceMember } from './workspace.js'
+import { compilerOutputs, inputPaths, visitExports } from './workspace.js'
 
-const marker = /\.architecture-kit\.(?:md|c4|likec4)$/
-const source = /\.[cm]?tsx?$/
+const tsSourcePattern = /\.[cm]?tsx?$/
+const goSourcePattern = /\.go$/
+const hiddenSegmentPattern = /^\.(?:agents|claude|codex|serena|superpowers|github|git|local|cache)$/
+
+const LIKEC4_RESERVED = new Set([
+  'specification',
+  'model',
+  'views',
+  'view',
+  'element',
+  'component',
+  'include',
+  'exclude',
+  'style',
+  'extend',
+  'dynamic',
+  'deployment',
+  'global',
+  'group',
+  'relationship',
+  'tag'
+])
+
+function isHiddenToolingPath(relPath: string): boolean {
+  return relPath.split('/').some((seg) => hiddenSegmentPattern.test(seg))
+}
+
+function parseWorkspaceFilters(workspace: { packages?: unknown } | null): {
+  hasWorkspace: boolean
+  isIncluded: (dir: string) => boolean
+  isExcluded: (dir: string) => boolean
+} {
+  if (!workspace) {
+    return {
+      hasWorkspace: false,
+      isIncluded: () => true,
+      isExcluded: () => false
+    }
+  }
+  const selectors: unknown = workspace.packages ?? ['**']
+  if (!Array.isArray(selectors) || selectors.some((key) => typeof key !== 'string')) {
+    throw new Error('Invalid pnpm workspace packages')
+  }
+  const patterns = (selectors as string[]).map((key) =>
+    key.replace(/^(!?)\.\//, '$1').replace(/\/$/, '')
+  )
+  const included = patterns.filter((key) => !key.startsWith('!'))
+  const excluded = patterns.filter((key) => key.startsWith('!')).map((key) => key.slice(1))
+  return {
+    hasWorkspace: true,
+    isIncluded: (dir: string) => included.some((p) => posix.matchesGlob(dir, p)),
+    isExcluded: (dir: string) => excluded.some((p) => posix.matchesGlob(dir, p))
+  }
+}
+
+export function classifyModuleDomain(dir: string): string {
+  if (dir === '.' || !dir) return 'workspace'
+  const parts = dir.split('/').filter(Boolean)
+  if (parts[0] === 'packages' && parts.length >= 3) {
+    return `packages/${parts[1]!}`
+  }
+  return parts[0]!
+}
+
+function sanitizeSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (!cleaned) return 'module'
+  return /^[a-z]/.test(cleaned) ? cleaned : `m-${cleaned}`
+}
+
+export function toC4Identifier(slug: string): string {
+  const raw =
+    slug
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'module'
+  const validStart = /^[a-z_]/.test(raw) ? raw : `m_${raw}`
+  return LIKEC4_RESERVED.has(validStart) ? `m_${validStart}` : validStart
+}
+
+function baseSlugForModule(name: string, kind: 'ts' | 'go', dir: string): string {
+  if (kind === 'ts') {
+    const unscoped = name.startsWith('@') ? (name.split('/')[1] ?? name) : name
+    return sanitizeSlug(unscoped)
+  }
+  const parts = dir === '.' ? name.split('/') : dir.split('/')
+  if (parts[0] === 'packages' && parts.length >= 3) {
+    return sanitizeSlug(`${parts[1]!}-${parts.slice(2).join('-')}`)
+  }
+  return sanitizeSlug(parts.at(-1) ?? name)
+}
+
 function exportPattern(value: string) {
   const parts = value.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   return new RegExp(
-    '^' + parts.map((part, i) => part + (i === parts.length - 1 ? '' : i === 0 ? '(.*)' : '\\1')).join('') + '$'
+    '^' +
+      parts
+        .map((part, i) => part + (i === parts.length - 1 ? '' : i === 0 ? '(.*)' : '\\1'))
+        .join('') +
+      '$'
   )
 }
+
 function exportOwner(keys: string[], request: string) {
   if (keys.includes(request)) return request
   return keys
     .filter((key) => key.includes('*') && exportPattern(key).test(request))
     .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)[0]
 }
+
+function fallbackBuildOutputToSource(
+  dir: string,
+  targetRelToPkg: string,
+  sourcesSet: Set<string>
+): string | undefined {
+  const match = /^\.\/(?:dist(?:-[\w-]+)?|build|out)\/(.+)\.(?:d\.[cm]?ts|[cm]?js)$/.exec(
+    targetRelToPkg
+  )
+  if (!match) return undefined
+  const stem = match[1]!
+  for (const prefix of ['src/', '']) {
+    for (const ext of ['.ts', '.tsx', '.mts', '.cts']) {
+      const candidate = posix.join(dir, `${prefix}${stem}${ext}`)
+      if (sourcesSet.has(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+function parseGoModuleName(content: string, fallbackDir: string): string {
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('//')) continue
+    const match = /^module\s+(\S+)/.exec(trimmed)
+    if (match) return match[1]!.replace(/^["']|["']$/g, '')
+  }
+  return fallbackDir
+}
+
+interface RawDiscoveredModule {
+  baseSlug: string
+  name: string
+  kind: 'ts' | 'go'
+  domain: string
+  dir: string
+  manifest: string
+  entry: string
+  entries: string[]
+  tsconfig: string
+  hasPublicExports: boolean
+  pluginManifest?: string | undefined
+  documents: string[]
+  sources: string[]
+}
+
+function assignUniqueIds(rawModules: RawDiscoveredModule[]): ScanEntry[] {
+  const sorted = [...rawModules].sort((a, b) => compareStrings(a.manifest, b.manifest))
+  const counts = new Map<string, number>()
+  for (const m of sorted) {
+    counts.set(m.baseSlug, (counts.get(m.baseSlug) ?? 0) + 1)
+  }
+
+  const used = new Set<string>()
+  return sorted.map((m) => {
+    let candidate = m.baseSlug
+    if ((counts.get(m.baseSlug) ?? 0) > 1 || used.has(candidate)) {
+      const domainPrefix = sanitizeSlug(m.domain)
+      candidate = candidate.startsWith(`${domainPrefix}-`)
+        ? `${candidate}-${m.kind}`
+        : `${domainPrefix}-${candidate}`
+    }
+    if (used.has(candidate)) {
+      candidate = `${candidate}-${m.kind}`
+    }
+    let suffix = 2
+    let finalId = candidate
+    while (used.has(finalId)) {
+      finalId = `${candidate}-${suffix}`
+      suffix += 1
+    }
+    used.add(finalId)
+    return {
+      id: finalId,
+      c4Id: toC4Identifier(finalId),
+      name: m.name,
+      kind: m.kind,
+      domain: m.domain,
+      dir: m.dir,
+      manifest: m.manifest,
+      entry: m.entry,
+      entries: m.entries,
+      tsconfig: m.tsconfig,
+      hasPublicExports: m.hasPublicExports,
+      ...(m.pluginManifest !== undefined ? { pluginManifest: m.pluginManifest } : {}),
+      documents: m.documents,
+      sources: m.sources
+    }
+  })
+}
+
 export async function discoverModules(
   root: string,
   storage: string,
-  input: (p: string, label: string) => Promise<string>
+  input: (p: string, label: string) => Promise<string> = async (p) => p
 ): Promise<ScanEntry[]> {
   root = await realpath(root)
-  const workspace = 'pnpm-workspace.yaml'
-  if (!(await stat(join(root, workspace)).catch(() => null))?.isFile()) return []
-  const member = workspaceMember(
-    parse(await readFile(join(root, await input(workspace, 'workspace')), 'utf8'))
+  const workspaceFile = 'pnpm-workspace.yaml'
+  const hasWorkspaceYaml =
+    (await stat(join(root, workspaceFile)).catch(() => null))?.isFile() === true
+  const workspaceRaw = hasWorkspaceYaml
+    ? parse(await readFile(join(root, await input(workspaceFile, 'workspace')), 'utf8'))
+    : null
+  const { hasWorkspace, isIncluded, isExcluded } = parseWorkspaceFilters(workspaceRaw)
+
+  const allFiles = await inputPaths(root, storage)
+  const files = allFiles.filter(
+    (f) =>
+      !isHiddenToolingPath(f) &&
+      lstatSync(join(root, f), { throwIfNoEntry: false })?.isFile() === true
   )
-  const files = await inputPaths(root, storage)
-  const manifests = new Set(files.filter((f) => basename(f) === 'package.json').map(dirname))
-  const packages = new Map<string, { documents: string[]; sources: string[]; annotated: boolean }>()
+  const available = new Set(files)
+
+  const tsManifestDirs = new Set(
+    files.filter((f) => basename(f) === 'package.json').map((f) => dirname(f))
+  )
+  const goManifestDirs = new Set(
+    files
+      .filter((f) => basename(f) === 'go.mod')
+      .map((f) => dirname(f))
+      .filter((dir) => !tsManifestDirs.has(dir))
+  )
+  const allBoundaryDirs = new Set([...tsManifestDirs, ...goManifestDirs])
+
+  const buckets = new Map<string, { kind: 'ts' | 'go'; documents: string[]; sources: string[] }>()
+  for (const dir of tsManifestDirs) {
+    buckets.set(dir, { kind: 'ts', documents: [], sources: [] })
+  }
+  for (const dir of goManifestDirs) {
+    buckets.set(dir, { kind: 'go', documents: [], sources: [] })
+  }
+
   for (const file of files) {
-    if (!marker.test(file) && !source.test(file)) continue
-    let dir = dirname(file)
-    while (!manifests.has(dir) && dir !== '.') dir = dirname(dir)
-    if (!manifests.has(dir) || !member(dir)) continue
+    const base = basename(file)
+    const isDoc = base === 'ARCHITECTURE.md' || base === 'AGENTS.md'
+    const isTsSource = tsSourcePattern.test(file)
+    const isGoSource = goSourcePattern.test(file) && !file.endsWith('_test.go')
+    if (!isDoc && !isTsSource && !isGoSource) continue
+    if (file.startsWith('docs/architecture/') || file.startsWith('docs/adr/')) continue
+
     const disk = join(root, file)
     if ((await realpath(disk).catch(() => null)) !== disk) continue
-    let pkg = packages.get(dir)
-    if (!pkg) packages.set(dir, (pkg = { documents: [], sources: [], annotated: false }))
-    if (marker.test(file)) pkg.documents.push(file)
-    else {
-      pkg.sources.push(file)
-      if (pkg.annotated || pkg.documents.length) continue
-      const text = await readFile(disk, 'utf8')
-      if (!text.includes('@architecture')) continue
-      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-      pkg.annotated = sf.statements.some(
-        (node) =>
-          ts.getJSDocTags(node).some((tag) => tag.tagName.text === 'architecture') &&
-          ts.canHaveModifiers(node) &&
-          ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-      )
+
+    let dir = dirname(file)
+    while (!allBoundaryDirs.has(dir) && dir !== '.') {
+      dir = dirname(dir)
+    }
+    const bucket = buckets.get(dir)
+    if (!bucket) continue
+    if (isDoc) {
+      if (dir === '.' && base === 'AGENTS.md' && allBoundaryDirs.size > 1) continue
+      bucket.documents.push(file)
+    } else if (bucket.kind === 'ts' && isTsSource) {
+      bucket.sources.push(file)
+    } else if (bucket.kind === 'go' && isGoSource) {
+      bucket.sources.push(file)
     }
   }
-  const entries: ScanEntry[] = []
-  const available = new Set(files)
-  for (const dir of [...packages.keys()].sort()) {
-    const pkg = packages.get(dir)!
-    if (!pkg.annotated && !pkg.documents.length) continue
-    const manifest = await input(join(dir, 'package.json'), 'manifest')
-    const data = JSON.parse(await readFile(join(root, manifest), 'utf8'))
-    const exports: { target: string; subpath: string }[] = []
-    visitExports(data.exports, (target, subpath) => exports.push({ target, subpath }))
-    const targets = exports.map((item) => item.target)
+
+  const nonRootCount = [...allBoundaryDirs].filter((d) => d !== '.' && !isExcluded(d)).length
+  const rawModules: RawDiscoveredModule[] = []
+
+  for (const dir of [...allBoundaryDirs].sort(compareStrings)) {
+    if (isExcluded(dir)) continue
+    const bucket = buckets.get(dir)!
+
+    if (bucket.kind === 'go') {
+      if (bucket.sources.length === 0 && bucket.documents.length === 0) continue
+      const manifestRel = dir === '.' ? 'go.mod' : posix.join(dir, 'go.mod')
+      const manifest = await input(manifestRel, 'manifest')
+      const goModContent = await readFile(join(root, manifest), 'utf8')
+      const goModuleName = parseGoModuleName(goModContent, dir)
+      const docs = await Promise.all(
+        bucket.documents.sort(compareStrings).map((f) => input(f, 'document'))
+      )
+      rawModules.push({
+        baseSlug: baseSlugForModule(goModuleName, 'go', dir),
+        name: goModuleName,
+        kind: 'go',
+        domain: classifyModuleDomain(dir),
+        dir,
+        manifest,
+        entry: manifest,
+        entries: [],
+        tsconfig: '',
+        hasPublicExports: true,
+        documents: docs,
+        sources: bucket.sources.sort(compareStrings)
+      })
+      continue
+    }
+
+    // TypeScript / Node package
+    const isStandaloneMcp = dir.startsWith('mcp-servers/')
+    const eligible =
+      dir === '.'
+        ? !hasWorkspace || nonRootCount === 0
+        : !hasWorkspace || isIncluded(dir) || isStandaloneMcp || bucket.documents.length > 0
+
+    const manifestRel = dir === '.' ? 'package.json' : posix.join(dir, 'package.json')
+    const data = JSON.parse(await readFile(join(root, manifestRel), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    const pkgName = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : dir
+
+    if (dir === '.' && !eligible) {
+      // In a multi-package workspace, still include root if it declares explicit public exports or has ./src/*
+      const hasRootSrc = bucket.sources.some((s) => s.startsWith('src/'))
+      if (data.exports === undefined && !hasRootSrc) continue
+    } else if (!eligible) {
+      continue
+    }
+
+    const manifest = await input(manifestRel, 'manifest')
+    const pluginRel = dir === '.' ? 'plugin.json' : posix.join(dir, 'plugin.json')
+    const hasPluginJson = available.has(pluginRel)
+    const pluginManifest = hasPluginJson ? await input(pluginRel, 'plugin') : undefined
+
+    const exportsList: { target: string; subpath: string }[] = []
+    visitExports(data.exports, (target, subpath) => exportsList.push({ target, subpath }))
+    const targets = exportsList.map((item) => item.target)
     const keys =
       data.exports && typeof data.exports === 'object' && !Array.isArray(data.exports)
         ? Object.keys(data.exports).filter((key) => key.startsWith('.'))
         : []
     if (!keys.length) keys.push('.')
+
     const outputs = compilerOutputs(root, dir, data, available)
-    const sources = pkg.sources.filter((file) => !/\.d\.[cm]?ts$/.test(file))
+    const nonDeclarationSources = bucket.sources.filter((file) => !/\.d\.[cm]?ts$/.test(file))
+    const sourcesSet = new Set(nonDeclarationSources)
     const candidates = new Set<string>()
-    if (data.exports === undefined) sources.forEach((file) => candidates.add(file))
-    else
-      for (const { target, subpath } of exports) {
+
+    const normalizeManifestRel = (raw: unknown): string | undefined => {
+      if (typeof raw !== 'string') return undefined
+      const trimmed = raw.trim()
+      if (
+        !trimmed ||
+        trimmed.startsWith('/') ||
+        trimmed.startsWith('../') ||
+        trimmed.split('/').includes('..')
+      ) {
+        return undefined
+      }
+      return trimmed.startsWith('./') ? trimmed : `./${trimmed}`
+    }
+
+    let resolvedExplicitEntry = false
+
+    if (data.exports === undefined) {
+      if (hasPluginJson) {
+        const pluginData = JSON.parse(await readFile(join(root, pluginRel), 'utf8')) as Record<
+          string,
+          unknown
+        >
+        for (const field of ['entry', 'catalog']) {
+          const val = normalizeManifestRel(pluginData[field])
+          if (val) {
+            const full = dir === '.' ? val.slice(2) : posix.join(dir, val)
+            const mapped =
+              outputs.get(full) ??
+              (sourcesSet.has(full) ? full : fallbackBuildOutputToSource(dir, val, sourcesSet))
+            if (mapped) {
+              candidates.add(mapped)
+              resolvedExplicitEntry = true
+            }
+          }
+        }
+      }
+      if (candidates.size === 0) {
+        const rawEntryVals: unknown[] = [data.types, data.typings, data.module, data.main]
+        if (typeof data.bin === 'string') {
+          rawEntryVals.push(data.bin)
+        } else if (data.bin && typeof data.bin === 'object' && !Array.isArray(data.bin)) {
+          rawEntryVals.push(...Object.values(data.bin as Record<string, unknown>))
+        }
+        for (const rawVal of rawEntryVals) {
+          const val = normalizeManifestRel(rawVal)
+          if (val) {
+            const full = dir === '.' ? val.slice(2) : posix.join(dir, val)
+            const mapped =
+              outputs.get(full) ??
+              (sourcesSet.has(full) ? full : fallbackBuildOutputToSource(dir, val, sourcesSet))
+            if (mapped) {
+              candidates.add(mapped)
+              resolvedExplicitEntry = true
+            }
+          }
+        }
+      }
+      if (candidates.size === 0) {
+        const scopedSources =
+          dir === '.' && nonRootCount > 0
+            ? nonDeclarationSources.filter((s) => s.startsWith('src/') || !s.includes('/'))
+            : nonDeclarationSources
+        scopedSources.forEach((file) => candidates.add(file))
+      }
+    } else {
+      for (const { target, subpath } of exportsList) {
         if (!target.startsWith('./') || target.split('/').includes('..')) continue
-        const full = join(dir, target)
+        const full = dir === '.' ? target.slice(2) : posix.join(dir, target)
         if (!full.includes('*')) {
-          const original = outputs.get(full) ?? full
-          if (sources.includes(original)) candidates.add(original)
+          const original =
+            outputs.get(full) ??
+            (sourcesSet.has(full) ? full : fallbackBuildOutputToSource(dir, target, sourcesSet))
+          if (original && sourcesSet.has(original)) candidates.add(original)
           continue
         }
         if (!subpath.includes('*')) continue
         const pattern = exportPattern(full)
-        for (const file of [...sources, ...outputs.keys()]) {
+        for (const file of [...nonDeclarationSources, ...outputs.keys()]) {
           const original = outputs.get(file) ?? file
           const match = pattern.exec(file)
-          if (!match || !sources.includes(original)) continue
+          if (!match || !sourcesSet.has(original)) continue
           const request = subpath.replaceAll('*', match[1] ?? '')
           if (exportOwner(keys, request) === subpath) candidates.add(original)
         }
       }
-    const documentOnly =
-      !pkg.annotated &&
-      pkg.documents.length > 0 &&
-      (data.exports === undefined
-        ? sources.length === 0
-        : targets.length > 0 && targets.every((target) => !/\.[cm]?[jt]sx?$/.test(target)))
-    if (!candidates.size && !documentOnly)
-      throw Error(data.name + ' exports must resolve to TypeScript sources: ' + targets.join(', '))
-    const roots = await Promise.all([...candidates].sort().map((file) => input(file, 'entry')))
+    }
+
+    const isPrivateAppWithoutExports =
+      dir.startsWith('apps/') &&
+      data.private === true &&
+      data.exports === undefined &&
+      !hasPluginJson
+    const hasPublicExports =
+      !isPrivateAppWithoutExports &&
+      (data.exports !== undefined || hasPluginJson || resolvedExplicitEntry)
+
+    const nonJsExportsOnly =
+      data.exports !== undefined &&
+      targets.length > 0 &&
+      targets.every((target) => !/\.[cm]?[jt]sx?$/.test(target))
+    const unbuiltDistExportsOnly =
+      data.exports !== undefined &&
+      targets.length > 0 &&
+      targets.every((target) => /^\.\/(?:dist(?:-[\w-]+)?|build|out)\//.test(target)) &&
+      nonDeclarationSources.length === 0
+
+    if (
+      data.exports !== undefined &&
+      candidates.size === 0 &&
+      !nonJsExportsOnly &&
+      !unbuiltDistExportsOnly
+    ) {
+      throw Error(`${pkgName} exports must resolve to TypeScript sources: ${targets.join(', ')}`)
+    }
+
     let configDir = dir
-    let config: string | undefined
+    let tsconfigRel: string | undefined
     while (true) {
-      config = ['tsconfig.json', 'tsconfig.base.json']
-        .map((name) => join(configDir, name))
+      tsconfigRel = ['tsconfig.json', 'tsconfig.base.json']
+        .map((name) => (configDir === '.' ? name : posix.join(configDir, name)))
         .find((file) => available.has(file))
-      if (config || configDir === '.') break
+      if (tsconfigRel || configDir === '.') break
       configDir = dirname(configDir)
     }
-    if (!config) throw Error(data.name + ': no package or ancestor TypeScript configuration')
-    entries.push({
+
+    const roots = await Promise.all(
+      [...candidates].sort(compareStrings).map((f) => input(f, 'entry'))
+    )
+    const docs = await Promise.all(
+      bucket.documents.sort(compareStrings).map((f) => input(f, 'document'))
+    )
+
+    rawModules.push({
+      baseSlug: baseSlugForModule(pkgName, 'ts', dir),
+      name: pkgName,
+      kind: 'ts',
+      domain: classifyModuleDomain(dir),
+      dir,
       manifest,
       entry: roots[0] ?? manifest,
       entries: roots,
-      tsconfig: await input(config, 'tsconfig'),
-      documents: await Promise.all(pkg.documents.map((f) => input(f, 'document'))),
-      sources: pkg.sources
+      tsconfig: tsconfigRel ? await input(tsconfigRel, 'tsconfig') : '',
+      hasPublicExports,
+      ...(pluginManifest !== undefined ? { pluginManifest } : {}),
+      documents: docs,
+      sources: bucket.sources.sort(compareStrings)
     })
   }
-  return entries
+
+  return assignUniqueIds(rawModules)
 }

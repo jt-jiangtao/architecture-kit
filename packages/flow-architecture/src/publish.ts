@@ -1,13 +1,17 @@
+import type { FactSnapshot } from '@architecture-kit/core-ir'
 import type {
   ArchitectureCollectorPort,
-  ArchitectureModule,
   ArchitectureRendererPort,
-  ModuleArtifacts
+  GateConfig,
+  ModuleArtifacts,
+  ScanEntry
 } from '@architecture-kit/ports'
 
 export async function publishArchitectureModule({
   root,
-  config,
+  modules,
+  facts,
+  gate,
   output,
   signal,
   preview,
@@ -15,17 +19,24 @@ export async function publishArchitectureModule({
   renderer
 }: {
   root: string
-  config: ArchitectureModule
+  modules?: ScanEntry[] | undefined
+  facts?: FactSnapshot | undefined
+  gate?: GateConfig | undefined
   output: string
   signal: AbortSignal
   preview: boolean
   collector: ArchitectureCollectorPort
   renderer: ArchitectureRendererPort
 }): Promise<ModuleArtifacts> {
-  const { graph, previewSources } = await collector.collect(root, config, { preview, signal })
+  const { graph, previewSources } = await collector.collect(root, {
+    ...(modules ? { modules } : {}),
+    ...(facts ? { facts } : {}),
+    ...(gate ? { gate } : {}),
+    preview,
+    signal
+  })
   return renderer.renderSite({
     root,
-    config,
     graph,
     output,
     preview,

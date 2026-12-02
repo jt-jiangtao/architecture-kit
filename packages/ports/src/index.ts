@@ -1,4 +1,5 @@
 import type {
+  ArchitectureDocsPolicy,
   ArchitectureGraph,
   AuditCandidate,
   Debt,
@@ -36,33 +37,28 @@ export interface CleanupConfig {
   hooks: Record<HookPhase, HookConfig[]>
 }
 
-export interface LegacyModule {
-  symbols: string[]
-  manifest: string
-  entry: string
-  tsconfig: string
-  model: string
-  component: string
-  view: string
-  adr: string
-  repository: string
-}
-
 export interface ScanEntry {
+  id: string
+  c4Id: string
+  name: string
+  kind: 'ts' | 'go'
+  domain: string
+  dir: string
   manifest: string
   entry: string
-  entries?: string[]
+  entries: string[]
   tsconfig: string
-  documents?: string[]
-  sources?: string[]
+  hasPublicExports: boolean
+  pluginManifest?: string | undefined
+  documents: string[]
+  sources: string[]
 }
-
-export type ArchitectureModule = LegacyModule | (ScanEntry & { scan: ScanEntry[] })
 
 export interface ArchitectureConfig {
-  module?: ArchitectureModule
   enabled: boolean
   outputs: ('module-index' | 'source-index')[]
+  docsPolicy: ArchitectureDocsPolicy
+  modules?: ScanEntry[] | undefined
 }
 
 export interface OptimizeTask {
@@ -123,6 +119,7 @@ export interface AgentToolingConfig {
   policyFile?: string
   toolchainFile?: string
   servicesFile?: string
+  changesDir?: string
 }
 
 export interface ResolvedConfig {
@@ -190,11 +187,7 @@ export interface CleanupPorts {
     config: string | null,
     signal: AbortSignal
   ): Promise<KnipRun>
-  runHook(
-    root: string,
-    hook: HookConfig,
-    signal: AbortSignal
-  ): Promise<ProcessResult>
+  runHook(root: string, hook: HookConfig, signal: AbortSignal): Promise<ProcessResult>
   writeEvidence(output: string, file: string, data: string): Promise<void>
   readDebt(root: string, file: string, asOf: string): Promise<Debt[]>
   computeDigest?(): Promise<string>
@@ -202,11 +195,7 @@ export interface CleanupPorts {
 
 export interface OptimizePorts {
   key: (task: OptimizeTask) => Promise<string>
-  run: (
-    id: string,
-    stage: 'measure' | 'behavior',
-    argv: string[]
-  ) => Promise<number | null>
+  run: (id: string, stage: 'measure' | 'behavior', argv: string[]) => Promise<number | null>
   measurement: (id: string) => Promise<unknown>
   progress: (line: string) => void
   signal: AbortSignal
@@ -216,16 +205,22 @@ export interface ModuleArtifacts {
   site: string
   graph: string
   sourceIndex: string
-  module: string
-  decision: string
-  llms?: string
+  llms: string
+  llmsFull: string
+  agentIndex: string
+  modelC4: string
 }
 
 export interface ArchitectureCollectorPort {
   collect(
     root: string,
-    config: ArchitectureModule,
-    options: { preview: boolean; signal: AbortSignal }
+    options: {
+      modules?: ScanEntry[] | undefined
+      facts?: FactSnapshot | undefined
+      gate?: GateConfig | undefined
+      preview: boolean
+      signal: AbortSignal
+    }
   ): Promise<{
     graph: ArchitectureGraph
     previewSources?: Map<string, string>
@@ -235,11 +230,10 @@ export interface ArchitectureCollectorPort {
 export interface ArchitectureRendererPort {
   renderSite(options: {
     root: string
-    config: ArchitectureModule
     graph: ArchitectureGraph
     output: string
     preview: boolean
-    previewSources?: Map<string, string>
+    previewSources?: Map<string, string> | undefined
     signal: AbortSignal
   }): Promise<ModuleArtifacts>
 }
@@ -309,6 +303,8 @@ export interface GateBuiltinRunResult {
 
 export interface GateBuiltinContext {
   changedFiles?: readonly string[] | undefined
+  storageRoot?: string | undefined
+  docsPolicy?: ArchitectureDocsPolicy | undefined
 }
 
 export interface GatePorts {

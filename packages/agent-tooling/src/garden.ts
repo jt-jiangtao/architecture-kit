@@ -22,17 +22,26 @@ function openSpecJson<T>(root: string, args: string[]): T {
 }
 
 function checkArchiveTasks(root: string, name: string): number {
-  const { state, progress } = openSpecJson<{
-    state: string
-    progress: { complete: number; total: number; remaining: number }
-  }>(root, ['instructions', 'apply', '--change', name])
-  const { complete, total, remaining } = progress
-  if (state === 'all_done' && total > 0 && complete === total && remaining === 0) {
-    console.log(`${name} (${complete}/${total})：${ARCHIVE_CANDIDATE_LABEL}`)
-    return 0
+  try {
+    const { state, progress } = openSpecJson<{
+      state: string
+      progress: { complete: number; total: number; remaining: number }
+    }>(root, ['instructions', 'apply', '--change', name])
+    const { complete, total, remaining } = progress
+    if (state === 'all_done' && total > 0 && complete === total && remaining === 0) {
+      console.log(`${name} (${complete}/${total})：${ARCHIVE_CANDIDATE_LABEL}`)
+      return 0
+    }
+    console.error(`${name} (${complete}/${total})：保留活动 change，归档检查未通过（${state}）。`)
+    return 1
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') {
+      console.error('未检测到 openspec CLI，无法执行 --check-archive 检查。')
+      return 1
+    }
+    throw error
   }
-  console.error(`${name} (${complete}/${total})：保留活动 change，归档检查未通过（${state}）。`)
-  return 1
 }
 
 interface ChangeProgress {
@@ -42,11 +51,14 @@ interface ChangeProgress {
   hasTasks: boolean
 }
 
-function scanChangesFallback(root: string): {
+function scanChangesFallback(
+  root: string,
+  changesRelDir: string
+): {
   readyToArchive: ChangeProgress[]
   inProgress: ChangeProgress[]
 } {
-  const changesDir = join(root, 'openspec/changes')
+  const changesDir = join(root, changesRelDir)
   const readyToArchive: ChangeProgress[] = []
   const inProgress: ChangeProgress[] = []
   if (!existsSync(changesDir)) return { readyToArchive, inProgress }
@@ -75,7 +87,11 @@ function scanChangesFallback(root: string): {
   return { readyToArchive, inProgress }
 }
 
-export function runWorkflowGarden(root: string, args: string[] = []): number {
+export function runWorkflowGarden(
+  root: string,
+  args: string[] = [],
+  options: { changesDir?: string | undefined } = {}
+): number {
   if (args.length > 0) {
     if (
       args.length === 2 &&
@@ -88,10 +104,11 @@ export function runWorkflowGarden(root: string, args: string[] = []): number {
     return 1
   }
 
+  const changesRelDir = options.changesDir ?? 'openspec/changes'
   const branch = gitLines(root, ['branch', '--show-current'])[0] ?? '(detached)'
   const dirtyEntries = gitLines(root, ['status', '--short'])
   const trackedLocalConfigs = gitLines(root, ['ls-files', '.codex/config.toml', '.mcp.json'])
-  const { readyToArchive, inProgress } = scanChangesFallback(root)
+  const { readyToArchive, inProgress } = scanChangesFallback(root, changesRelDir)
   const localDir = join(root, '.local')
   const workbenchCount = existsSync(localDir) ? readdirSync(localDir).length : 0
 

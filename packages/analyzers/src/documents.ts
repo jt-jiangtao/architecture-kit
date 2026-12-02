@@ -1,192 +1,393 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { basename, dirname, extname, join, relative, sep } from 'node:path'
-import type { ArchitectureGraph, ModuleDoc, ReadingGuideData } from '@architecture-kit/core-ir'
+import { lstatSync } from 'node:fs'
+import { readFile, realpath } from 'node:fs/promises'
+import { basename, dirname, extname, join, posix } from 'node:path'
+import { parse as parseYaml } from 'yaml'
+import {
+  compareStrings,
+  type ArchitectureDecision,
+  type ArchitectureDoc,
+  type ArchitectureDocKind
+} from '@architecture-kit/core-ir'
 import type { ScanEntry } from '@architecture-kit/ports'
-import { runProcess } from '@architecture-kit/runtime'
-import { extractLikeC4Views } from './likec4.js'
-import { typeCatalog } from './type-catalog.js'
+import { inputPaths } from './workspace.js'
 
-const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/')
+const hiddenSegmentPattern = /^\.(?:agents|claude|codex|serena|superpowers|github|git|local|cache)$/
 
-async function discoverPackageDocs(
-  root: string,
-  base: string,
-  id: string,
-  packageName: string,
-  documents?: string[]
-): Promise<ModuleDoc[]> {
-  const found: ModuleDoc[] = []
-  const directory = join(root, base, 'docs/architecture')
-  if (documents) {
-    for (const file of documents) {
-      const full = join(root, file)
-      if ((await realpath(full)) !== full) throw Error('Invalid document path: ' + file)
-      const relPath = relative(base, file)
-        .split(sep)
-        .join('/')
-        .replace(/\.architecture-kit(?=\.[^.]+$)/, '')
-      const body = await readFile(full, 'utf8')
-      const stem = relPath.slice(0, -extname(relPath).length)
-      const kind = relPath.endsWith('.md') ? 'md' : 'c4'
-      found.push({
-        module: id,
-        file,
-        path: relPath,
-        logicalId: kind + ':' + packageName + '/' + stem,
-        route: '/modules/' + id + '/docs/' + enc(relPath),
-        title: /^#\s+(.+)$/m.exec(body)?.[1] ?? basename(stem),
-        body,
-        views: []
-      })
+function isHiddenPath(relPath: string): boolean {
+  return relPath.split('/').some((seg) => hiddenSegmentPattern.test(seg))
+}
+
+export function extractMarkdownMeta(
+  markdown: string,
+  fallbackTitle: string
+): {
+  title: string
+  summary: string
+  headings: string[]
+  status?: string | undefined
+} {
+  let content = markdown.replaceAll('\r\n', '\n')
+  let fmStatus: string | undefined
+  let fmTitle: string | undefined
+
+  const fmMatch = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(content)
+  if (fmMatch) {
+    try {
+      const parsed = parseYaml(fmMatch[1]!) as Record<string, unknown> | null
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.status === 'string' && parsed.status.trim()) {
+          fmStatus = parsed.status.trim()
+        }
+        if (typeof parsed.title === 'string' && parsed.title.trim()) {
+          fmTitle = parsed.title.trim()
+        }
+      }
+    } catch {
+      // Ignore malformed frontmatter
     }
-    return found
+    content = fmMatch[2]!
   }
-  if (
-    (await realpath(directory).catch((e) => {
-      if (e.code === 'ENOENT') return null
-      throw e
-    })) === null
-  )
-    return found
-  if ((await realpath(directory)) !== directory) throw Error('Symlink in module docs: ' + base)
-  async function walk(dir: string) {
-    for (const d of (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-    )) {
-      const full = join(dir, d.name)
-      if (d.isDirectory()) {
-        await walk(full)
+
+  const lines = content.split('\n')
+  let title = fmTitle ?? ''
+  let inlineStatus = fmStatus
+  const headings: string[] = []
+  const paragraphLines: string[] = []
+  let inFence = false
+  let foundSummary = false
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed)
+    if (hMatch) {
+      const hText = hMatch[2]!.replace(/`+/g, '').trim()
+      if (hMatch[1] === '#' && !title) {
+        title = hText
+      } else {
+        headings.push(hText)
+      }
+      if (paragraphLines.length > 0) foundSummary = true
+      continue
+    }
+
+    if (!inlineStatus) {
+      const statusMatch = /^(?:-\s*)?(?:\*\*Status\*\*|Status|状态)\s*[:：]\s*(.+)$/i.exec(trimmed)
+      if (statusMatch) {
+        inlineStatus = statusMatch[1]!.replace(/[*`]/g, '').trim()
         continue
       }
-      if (!d.isFile() || !/\.(md|c4|likec4)$/i.test(d.name)) continue
-      const relPath = relative(directory, full).split(sep).join('/'),
-        file = relative(root, full).split(sep).join('/')
-      const body = await readFile(full, 'utf8'),
-        title = /^#\s+(.+)$/m.exec(body)?.[1] ?? basename(relPath, extname(relPath))
-      found.push({
-        module: id,
-        file,
-        path: relPath,
-        route: '/modules/' + id + '/docs/' + enc(relPath),
-        title,
-        body,
-        views: []
-      })
+    }
+
+    if (foundSummary) continue
+
+    if (
+      !trimmed ||
+      trimmed.startsWith('>') ||
+      trimmed.startsWith('|') ||
+      trimmed.startsWith('![') ||
+      trimmed.startsWith('<') ||
+      /^[-*+]\s+\[[ xX]\]/.test(trimmed)
+    ) {
+      if (paragraphLines.length > 0) {
+        foundSummary = true
+      }
+      continue
+    }
+
+    // Allow concise bullet lines only if no prose paragraph appeared yet
+    const cleanedLine = trimmed
+      .replace(/^[-*+]\s+/, '')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim()
+
+    if (cleanedLine) {
+      paragraphLines.push(cleanedLine)
+      if (paragraphLines.join(' ').length >= 200) {
+        foundSummary = true
+      }
     }
   }
-  await walk(directory)
-  return found
-}
 
-async function assertGitClean(
-  root: string,
-  args: string[],
-  signal: AbortSignal
-): Promise<void> {
-  const res = await runProcess(root, ['git', ...args], signal)
-  if (res.exitCode !== 0) {
-    throw Error(res.stderr.trim() || `git ${args[0]} failed with exit ${res.exitCode}`)
+  const rawSummary = paragraphLines.join(' ').replace(/\s+/g, ' ').trim()
+  const summary = rawSummary.length > 240 ? `${rawSummary.slice(0, 237)}...` : rawSummary
+
+  return {
+    title: title || fallbackTitle,
+    summary,
+    headings,
+    ...(inlineStatus !== undefined ? { status: inlineStatus } : {})
   }
 }
 
-export async function collectReadingGuide(
+export function isPermittedArchitectureDocLocation(
+  fileRel: string,
+  allFilesSet: Set<string>,
+  modulesByDir: Map<string, ScanEntry>
+): boolean {
+  if (fileRel === 'ARCHITECTURE.md') return true
+  if (fileRel.startsWith('docs/architecture/')) return true
+
+  const dir = posix.dirname(fileRel)
+  if (modulesByDir.has(dir)) return true
+  if (allFilesSet.has(posix.join(dir, 'package.json'))) return true
+  if (allFilesSet.has(posix.join(dir, 'go.mod'))) return true
+  if (allFilesSet.has(posix.join(dir, 'plugin.json'))) return true
+
+  // Top-level contract domain directory: contracts/<domain>/ARCHITECTURE.md
+  if (/^contracts\/[^/]+\/ARCHITECTURE\.md$/.test(fileRel)) return true
+
+  // Multi-process app runtime boundary: apps/<app>/src/<main|preload|renderer|server>/ARCHITECTURE.md
+  if (/^apps\/[^/]+\/src\/(?:main|preload|renderer|server)\/ARCHITECTURE\.md$/.test(fileRel)) {
+    return true
+  }
+
+  // 1st-level Go subpackage (<goModuleDir>/<subpkg>/ARCHITECTURE.md) or Go binary (<goModuleDir>/cmd/<bin>/ARCHITECTURE.md)
+  const parentDir = posix.dirname(dir)
+  const grandParentDir = posix.dirname(parentDir)
+  const parentMod = modulesByDir.get(parentDir)
+  const cmdParentMod =
+    posix.basename(parentDir) === 'cmd' ? modulesByDir.get(grandParentDir) : undefined
+  if (parentMod?.kind === 'go' || cmdParentMod?.kind === 'go') {
+    for (const candidate of allFilesSet) {
+      if (
+        posix.dirname(candidate) === dir &&
+        candidate.endsWith('.go') &&
+        !candidate.endsWith('_test.go')
+      ) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+function nearestModuleForFile(
+  fileRel: string,
+  modulesByDir: Map<string, ScanEntry>
+): ScanEntry | undefined {
+  let dir = posix.dirname(fileRel)
+  while (true) {
+    const found = modulesByDir.get(dir)
+    if (found) return found
+    if (dir === '.') return undefined
+    dir = posix.dirname(dir)
+  }
+}
+
+function docRouteForFile(fileRel: string, kind: ArchitectureDocKind, adrId?: string): string {
+  if (kind === 'adr' && adrId) {
+    return `/adr/${encodeURIComponent(adrId)}`
+  }
+  const withoutExt = fileRel.replace(/\.md$/i, '')
+  return `/docs/${withoutExt.split('/').map(encodeURIComponent).join('/')}`
+}
+
+export interface ModuleDocMetadata {
+  title?: string | undefined
+  summary?: string | undefined
+  architectureDoc?: string | undefined
+  agentsDoc?: string | undefined
+  docs: string[]
+}
+
+export async function collectArchitectureDocs(
   root: string,
-  scan: ScanEntry[],
-  graph: Pick<ArchitectureGraph, 'mode' | 'revision' | 'modules' | 'modelDsl'>,
-  sources?: Map<string, string>,
-  signal: AbortSignal = new AbortController().signal,
-  existingModelDir?: string
-): Promise<ReadingGuideData> {
-  if (!graph.modules) throw Error('Workspace modules missing')
-  const modules = graph.modules
-  const types = typeCatalog(
-    root,
-    scan,
-    modules.map((m) => m.apis)
+  storage: string,
+  modules: readonly ScanEntry[]
+): Promise<{
+  documents: ArchitectureDoc[]
+  decisions: ArchitectureDecision[]
+  byModule: Map<string, ModuleDocMetadata>
+}> {
+  root = await realpath(root)
+  const rawFiles = await inputPaths(root, storage)
+  const files = rawFiles.filter(
+    (f) =>
+      !isHiddenPath(f) && lstatSync(join(root, f), { throwIfNoEntry: false })?.isFile() === true
   )
-  const docs = (
-    await Promise.all(
-      modules.map((m, i) =>
-        discoverPackageDocs(
-          root,
-          dirname(scan[i]!.manifest),
-          m.component.id,
-          m.package,
-          scan[i]!.documents
-        )
+  const allFilesSet = new Set(files)
+  const modulesByDir = new Map(modules.map((m) => [m.dir, m]))
+  const byModule = new Map<string, ModuleDocMetadata>()
+
+  for (const mod of modules) {
+    byModule.set(mod.id, { docs: [] })
+  }
+
+  const documents: ArchitectureDoc[] = []
+  const decisions: ArchitectureDecision[] = []
+
+  for (const file of files.sort(compareStrings)) {
+    if (!file.endsWith('.md')) continue
+    if (file === 'docs/architecture/README.md') continue
+
+    const base = basename(file)
+    const inSystemArch = file.startsWith('docs/architecture/')
+    const inAdr =
+      file.startsWith('docs/adr/') && dirname(file) === 'docs/adr' && base !== 'README.md'
+    const isArchMd = base === 'ARCHITECTURE.md'
+    const isAgentsMd = base === 'AGENTS.md'
+
+    if (!inSystemArch && !inAdr && !isArchMd && !isAgentsMd) continue
+
+    const full = join(root, file)
+    if ((await realpath(full).catch(() => null)) !== full) continue
+    const body = (await readFile(full, 'utf8')).replaceAll('\r\n', '\n')
+    const lineCount = body.length === 0 ? 0 : body.replace(/\n$/, '').split('\n').length
+
+    if (inAdr) {
+      const stem = basename(file, extname(file))
+      const meta = extractMarkdownMeta(body, stem)
+      const route = docRouteForFile(file, 'adr', stem)
+      decisions.push({
+        id: stem,
+        title: meta.title,
+        status: meta.status ?? 'accepted',
+        file,
+        route,
+        summary: meta.summary,
+        body
+      })
+      documents.push({
+        id: `adr:${stem}`,
+        moduleId: null,
+        kind: 'adr',
+        file,
+        route,
+        title: meta.title,
+        summary: meta.summary,
+        lineCount,
+        headings: meta.headings,
+        body
+      })
+      continue
+    }
+
+    if (inSystemArch || file === 'ARCHITECTURE.md') {
+      const stem = basename(file, extname(file))
+      const meta = extractMarkdownMeta(
+        body,
+        file === 'ARCHITECTURE.md' ? 'System Architecture' : stem
       )
-    )
-  ).flat()
-  const introductions = new Map(docs.filter((d) => d.path === 'README.md').map((d) => [d.module, d]))
-  const displayTitle = (m: (typeof modules)[number]) =>
-    m.component.title === m.package
-      ? (introductions.get(m.component.id)?.title ?? m.package)
-      : m.component.title
+      documents.push({
+        id: `doc:${file}`,
+        moduleId:
+          file === 'ARCHITECTURE.md' && modulesByDir.has('.') ? modulesByDir.get('.')!.id : null,
+        kind: modulesByDir.has('.') && file === 'ARCHITECTURE.md' ? 'architecture' : 'system',
+        file,
+        route: docRouteForFile(file, 'system'),
+        title: meta.title,
+        summary: meta.summary,
+        lineCount,
+        headings: meta.headings,
+        body
+      })
+      if (file === 'ARCHITECTURE.md' && modulesByDir.has('.')) {
+        const rootMeta = byModule.get(modulesByDir.get('.')!.id)!
+        rootMeta.architectureDoc = file
+        rootMeta.title = meta.title
+        rootMeta.summary = meta.summary
+        rootMeta.docs.push(file)
+      }
+      continue
+    }
 
-  const sourceFiles = [...new Set([...types.map((t) => t.file), ...docs.map((d) => d.file)])]
-  if (graph.mode === 'commit' && sourceFiles.length) {
-    await assertGitClean(root, ['ls-files', '--error-unmatch', '--', ...sourceFiles], signal)
-    await assertGitClean(
-      root,
-      [
-        'diff',
-        '--quiet',
-        graph.revision,
-        '--',
-        ...sourceFiles,
-        ...scan.flatMap((e) =>
-          e.documents
-            ? ['md', 'likec4', 'c4'].map(
-                (ext) =>
-                  ':(glob)' +
-                  (dirname(e.manifest) === '.' ? '' : dirname(e.manifest) + '/') +
-                  '**/*.architecture-kit.' +
-                  ext
-              )
-            : [join(dirname(e.manifest), 'docs/architecture')]
-        )
-      ],
-      signal
-    )
-  }
+    if (isAgentsMd) {
+      const owner =
+        file === 'AGENTS.md' && !modulesByDir.has('.')
+          ? undefined
+          : nearestModuleForFile(file, modulesByDir)
+      const meta = extractMarkdownMeta(
+        body,
+        file === 'AGENTS.md' ? 'Repository Agent Rules' : `${dirname(file)} Agent Rules`
+      )
+      documents.push({
+        id: `agents:${file}`,
+        moduleId: owner?.id ?? null,
+        kind: 'agents',
+        file,
+        route: docRouteForFile(file, 'agents'),
+        title: meta.title,
+        summary: meta.summary,
+        lineCount,
+        headings: meta.headings,
+        body
+      })
+      if (owner) {
+        const modMeta = byModule.get(owner.id)!
+        if (dirname(file) === owner.dir || !modMeta.agentsDoc) {
+          modMeta.agentsDoc = file
+        }
+        modMeta.docs.push(file)
+      }
+      continue
+    }
 
-  for (const t of types) {
-    if (sources && !sources.has(t.file)) {
-      sources.set(t.file, await readFile(join(root, t.file), 'utf8'))
+    if (isArchMd) {
+      if (!isPermittedArchitectureDocLocation(file, allFilesSet, modulesByDir)) {
+        continue
+      }
+      const owner = nearestModuleForFile(file, modulesByDir)
+      const isDirectOwner = owner !== undefined && dirname(file) === owner.dir
+      const kind: ArchitectureDocKind = isDirectOwner
+        ? 'architecture'
+        : owner
+          ? 'sub-architecture'
+          : 'system'
+      const fallback = isDirectOwner ? owner.name : basename(dirname(file))
+      const meta = extractMarkdownMeta(body, fallback)
+      documents.push({
+        id: `doc:${file}`,
+        moduleId: owner?.id ?? null,
+        kind,
+        file,
+        route: docRouteForFile(file, kind),
+        title: meta.title,
+        summary: meta.summary,
+        lineCount,
+        headings: meta.headings,
+        body
+      })
+      if (owner) {
+        const modMeta = byModule.get(owner.id)!
+        modMeta.docs.push(file)
+        if (isDirectOwner) {
+          modMeta.architectureDoc = file
+          modMeta.title = meta.title
+          modMeta.summary = meta.summary
+        }
+      }
     }
   }
 
-  const c4Docs = docs.filter((d) => !d.file.endsWith('.md'))
-  if (c4Docs.length) {
-    const tempDir = existingModelDir ? null : await mkdtemp(join(tmpdir(), 'ak-likec4-'))
-    const modelDir = existingModelDir ?? tempDir!
-    try {
-      if (!existingModelDir && graph.modelDsl) {
-        await writeFile(join(modelDir, 'model.c4'), graph.modelDsl)
-      }
-      for (const d of c4Docs) {
-        const dest = join(modelDir, d.file)
-        await mkdir(dirname(dest), { recursive: true })
-        await writeFile(dest, d.body)
-      }
-      const docsByFile = new Map(docs.map((d) => [d.file, d]))
-      await extractLikeC4Views(modelDir, docsByFile)
-    } finally {
-      if (tempDir) await rm(tempDir, { recursive: true, force: true })
+  // Inherit nearest ancestor AGENTS.md for modules inside a Layer-2 AGENTS.md subtree
+  const scopedAgents = documents
+    .filter((d) => d.kind === 'agents' && d.file !== 'AGENTS.md')
+    .sort((a, b) => b.file.length - a.file.length)
+  for (const mod of modules) {
+    const modMeta = byModule.get(mod.id)!
+    if (!modMeta.agentsDoc) {
+      const match = scopedAgents.find((a) => {
+        const aDir = posix.dirname(a.file)
+        return mod.dir === aDir || mod.dir.startsWith(aDir + '/')
+      })
+      if (match) modMeta.agentsDoc = match.file
     }
+    modMeta.docs.sort(compareStrings)
   }
 
   return {
-    modules: modules.map((m) => ({
-      id: m.component.id,
-      title: displayTitle(m),
-      package: m.package,
-      entry: m.entry,
-      route: '/modules/' + m.component.id + '/index.html',
-      documents: docs.filter((d) => d.module === m.component.id).map((d) => d.file)
-    })),
-    types,
-    documents: docs
+    documents: documents.sort((a, b) => compareStrings(a.file, b.file)),
+    decisions: decisions.sort((a, b) => compareStrings(a.id, b.id)),
+    byModule
   }
 }

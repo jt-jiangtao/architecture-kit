@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util'
 import { relative, resolve, join, isAbsolute, sep, dirname } from 'node:path'
+import { existsSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -12,17 +13,19 @@ import {
   type ProfilePlugin,
   type ProfileRegistry
 } from '@architecture-kit/ports'
+import { loadConfig, initConfig, workspaceLocation } from '@architecture-kit/config'
 import {
-  loadConfig,
-  initConfig,
-  workspaceLocation
-} from '@architecture-kit/config'
-import {
+  lintArchitectureDocs,
+  resolveChangeContext,
   type collectFacts,
   type discoverModules
 } from '@architecture-kit/analyzers'
 import { generate, publishArchitectureModule } from '@architecture-kit/flow-architecture'
 import { check, renderTasks } from '@architecture-kit/flow-cleanup'
+import {
+  renderArchitectureCheckMarkdown,
+  renderChangeContextMarkdown
+} from '@architecture-kit/renderers'
 import {
   writeEvidence,
   openRound,
@@ -30,6 +33,7 @@ import {
   publishResults,
   baselines,
   markCurrent,
+  readGraph,
   type Round
 } from '@architecture-kit/runtime'
 import { serveMcp } from '@architecture-kit/mcp-server'
@@ -42,6 +46,7 @@ import { isDirectAgentInvocation, runAgentCommand } from './agent-command.js'
 import { runGateCommand } from './gate-command.js'
 
 export { createAppContainer, createRoundScope }
+
 const commands = new Map([
   [
     'optimize capture',
@@ -51,62 +56,46 @@ const commands = new Map([
     'optimize check',
     'Collect optimization evidence; --task ID selects a scenario, --from ROUND compares within --run-id ID, --cleanup-from RUN/ROUND imports duplicate candidates.'
   ],
-  [
-    'tools install',
-    'Provision the pinned native cleanup and quality executables.'
-  ],
-  [
-    'tools status',
-    'Show CLI-managed native executable paths and availability.'
-  ],
-  [
-    'skill add optimize-repair',
-    'Install the optimization review and verification skill.'
-  ],
+  ['tools install', 'Provision the pinned native cleanup and quality executables.'],
+  ['tools status', 'Show CLI-managed native executable paths and availability.'],
+  ['skill add optimize-repair', 'Install the optimization review and verification skill.'],
   ['skill update optimize-repair', 'Update the managed optimization skill.'],
   ['skill add cleanup-repair', 'Install the repair skill in this project.'],
   ['skill update cleanup-repair', 'Update a CLI-managed repair skill.'],
-  [
-    'cleanup boundaries',
-    'Check dependency boundaries using the bundled dependency-cruiser.'
-  ],
+  ['cleanup boundaries', 'Check dependency boundaries using the bundled dependency-cruiser.'],
   ['cleanup links', 'Check project documentation links offline.'],
   ['cleanup hard-rules', 'Run the project structural rules.'],
   ['cleanup dependencies', 'Check dependency versions with bundled syncpack.'],
-  [
-    'cleanup prepare',
-    'Run the configured cleanup check and prepare the complete audit ledger.'
-  ],
-  [
-    'cleanup quality',
-    'Run project quality checks: --only ID,ID [--mode pr|full|release].'
-  ],
+  ['cleanup prepare', 'Run the configured cleanup check and prepare the complete audit ledger.'],
+  ['cleanup quality', 'Run project quality checks: --only ID,ID [--mode pr|full|release].'],
   [
     'cleanup verify',
     'Verify a candidate: --run-id ID --from ROUND --candidate C-NNN [--tests paths] [--review FILE].'
   ],
-  [
-    'cleanup check-debt',
-    'Validate the project debt registry and source markers.'
-  ],
-  [
-    'cleanup delete-file',
-    'Reviewed whole-file deletion; alias for cleanup delete.'
-  ],
+  ['cleanup check-debt', 'Validate the project debt registry and source markers.'],
+  ['cleanup delete-file', 'Reviewed whole-file deletion; alias for cleanup delete.'],
   [
     'cleanup delete',
     'Preview: --run-id ID --from CHECK --candidate C-NNN --review FILE. Apply: --run-id ID --from PREVIEW --apply.'
   ],
   ['init', 'Create the root and flow configurations; preserve existing files.'],
-  [
-    'config validate',
-    'Validate all registered configurations and input references.'
-  ],
+  ['config validate', 'Validate all registered configurations and input references.'],
   ['config show', 'Print resolved configuration as JSON.'],
-  ['architecture init-docs', 'Create docs/architecture/README.md once.'],
+  ['architecture init-docs', 'Create docs/architecture/README.md [--force to overwrite].'],
+  [
+    'architecture check',
+    'Lint ARCHITECTURE.md, AGENTS.md, and docs/adr/ for line budgets, dead links, legacy filenames, and changelog sludge [--json].'
+  ],
+  [
+    'architecture context',
+    'Resolve pre-edit module boundaries, downstream consumers, guardrails, and verification commands for <path...> [--json].'
+  ],
   ['architecture watch', 'Watch local changes and serve a browser preview [--port NUMBER].'],
-  ['architecture mcp', 'Serve read-only queries over MCP stdio.'],
-  ['architecture generate', 'Generate module and source indexes.'],
+  ['architecture mcp', 'Serve read-only architecture queries over MCP stdio.'],
+  [
+    'architecture generate',
+    'Compile polyglot architecture graph, static HTML/SVG portal, and agent cards.'
+  ],
   ['cleanup check', 'Run read-only analysis, configured tools and hooks.'],
   [
     'gate run',
@@ -116,42 +105,15 @@ const commands = new Map([
     'gate list',
     'List configured gate checks for a profile/group: [--profile NAME] [--group G1,G2] [--json].'
   ],
-  [
-    'agent configure',
-    'Configure Codex/Claude host settings from repository policy.'
-  ],
-  [
-    'agent check',
-    'Verify Codex/Claude host settings and projections are up to date.'
-  ],
-  [
-    'agent capture',
-    'Capture Codex development verification transcript.'
-  ],
-  [
-    'agent tools',
-    'Manage agent development tools: status | install [--dry-run] [--json].'
-  ],
-  [
-    'agent guard',
-    'Run test-guard policy check or PreToolUse hook: check | hook.'
-  ],
-  [
-    'agent secrets',
-    'Scan staged and working-tree changes for secrets via gitleaks.'
-  ],
-  [
-    'agent docs',
-    'Check changed or governance Markdown links via lychee [--all] [--online].'
-  ],
-  [
-    'agent skills',
-    'Validate installed .agents/skills catalog, Claude links, and lockfile.'
-  ],
-  [
-    'agent garden',
-    'Inspect branch status, OpenSpec active changes, workbench, and local configs.'
-  ]
+  ['agent configure', 'Configure Codex/Claude host settings from repository policy.'],
+  ['agent check', 'Verify Codex/Claude host settings and projections are up to date.'],
+  ['agent capture', 'Capture Codex development verification transcript.'],
+  ['agent tools', 'Manage agent development tools: status | install [--dry-run] [--json].'],
+  ['agent guard', 'Run test-guard policy check or PreToolUse hook: check | hook.'],
+  ['agent secrets', 'Scan staged and working-tree changes for secrets via gitleaks.'],
+  ['agent docs', 'Check changed or governance Markdown links via lychee [--all] [--online].'],
+  ['agent skills', 'Validate installed .agents/skills catalog, Claude links, and lockfile.'],
+  ['agent garden', 'Inspect branch status, OpenSpec active changes, workbench, and local configs.']
 ])
 
 function help(topic: string) {
@@ -163,14 +125,11 @@ function help(topic: string) {
     'Usage: architecture-kit ' + (topic || '<command>') + ' [options]',
     ...list.map(([cmd, desc]) => '  ' + cmd + '   ' + desc),
     'Options: --config FILE   -h, --help   --version',
-    ...(!topic ||
-    list.some(([cmd]) => cmd.endsWith('check') || cmd.endsWith('generate'))
-      ? [
-          'Flow options: --run-id ID (resume a run)   --json (machine-readable invocation result)'
-        ]
+    ...(!topic || list.some(([cmd]) => cmd.endsWith('check') || cmd.endsWith('generate'))
+      ? ['Flow options: --run-id ID (resume a run)   --json (machine-readable invocation result)']
       : []),
     'Example: architecture-kit ' + (list[0]?.[0] ?? 'init'),
-    'Exit: 0 complete, 1 measured optimization regression, 2 invalid input or incomplete execution, 130 interrupted.'
+    'Exit: 0 complete, 1 measured regression or check findings, 2 invalid input or incomplete execution, 130 interrupted.'
   ].join('\n')
 }
 
@@ -182,6 +141,7 @@ type Response = {
   resultPath: string | null
   reportPath: string | null
 }
+
 function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
@@ -205,12 +165,8 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
   try {
     const appContainer = await createAppContainer()
     const profiles = appContainer.get<ProfileRegistry>(DI_TOKENS.ProfileRegistry)
-    const moduleDiscoverer = appContainer.get<typeof discoverModules>(
-      DI_TOKENS.ModuleDiscoverer
-    )
-    const factsCollector = appContainer.get<typeof collectFacts>(
-      DI_TOKENS.FactsCollector
-    )
+    const moduleDiscoverer = appContainer.get<typeof discoverModules>(DI_TOKENS.ModuleDiscoverer)
+    const factsCollector = appContainer.get<typeof collectFacts>(DI_TOKENS.FactsCollector)
     const configOptions = { profiles, discoverModules: moduleDiscoverer }
 
     if (isDirectAgentInvocation(argv)) {
@@ -225,6 +181,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         version: { type: 'boolean' },
         config: { type: 'string' },
         port: { type: 'string' },
+        force: { type: 'boolean' },
         json: { type: 'boolean' },
         'run-id': { type: 'string' },
         plan: { type: 'boolean' },
@@ -252,8 +209,8 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         changed: { type: 'boolean' }
       }
     })
-    const capture =
-      positionals[0] === 'optimize' && positionals[1] === 'capture'
+    const capture = positionals[0] === 'optimize' && positionals[1] === 'capture'
+    const isArchContext = positionals[0] === 'architecture' && positionals[1] === 'context'
     const isAgentCmd =
       positionals[0] === 'agent' &&
       typeof positionals[1] === 'string' &&
@@ -270,9 +227,11 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       ].includes(positionals[1])
     const cmd = capture
       ? 'optimize capture'
-      : isAgentCmd
-        ? `agent ${positionals[1]}`
-        : positionals.join(' ')
+      : isArchContext
+        ? 'architecture context'
+        : isAgentCmd
+          ? `agent ${positionals[1]}`
+          : positionals.join(' ')
     if (values.version) {
       console.log('architecture-kit ' + ARCHITECTURE_KIT_VERSION)
       return 0
@@ -291,6 +250,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
           '--help'
       )
     const isGateCmd = cmd === 'gate run' || cmd === 'gate list'
+    const isArchDirectCmd = cmd === 'architecture check' || cmd === 'architecture context'
     const flow = cmd.startsWith('cleanup ')
       ? 'cleanup'
       : cmd === 'optimize check'
@@ -298,10 +258,15 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         : cmd === 'architecture generate'
           ? 'architecture'
           : undefined
-    if (!flow && !isGateCmd && (values.json || values['run-id'] !== undefined))
-      throw new Error(
-        'Flow options require a cleanup, architecture, optimize or gate command'
-      )
+    if (values.force !== undefined && cmd !== 'architecture init-docs') {
+      throw new Error('--force requires architecture init-docs')
+    }
+    if (!flow && !isGateCmd && !isArchDirectCmd && values.json) {
+      throw new Error('Flow options require a cleanup, architecture, optimize or gate command')
+    }
+    if (!flow && values['run-id'] !== undefined) {
+      throw new Error('Flow options require a cleanup, architecture, optimize or gate command')
+    }
     if (
       !isGateCmd &&
       (values.profile !== undefined ||
@@ -311,8 +276,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         values.changed !== undefined)
     )
       throw new Error('Gate options require gate run or gate list')
-    const follow =
-      flow === 'cleanup' && !['cleanup check', 'cleanup prepare'].includes(cmd)
+    const follow = flow === 'cleanup' && !['cleanup check', 'cleanup prepare'].includes(cmd)
     if (
       !follow &&
       !isGateCmd &&
@@ -335,10 +299,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       ].some((k) => Object.hasOwn(values, k))
     )
       throw new Error('Invalid options for ' + cmd)
-    if (
-      flow !== 'optimize' &&
-      (values.task !== undefined || values['cleanup-from'] !== undefined)
-    )
+    if (flow !== 'optimize' && (values.task !== undefined || values['cleanup-from'] !== undefined))
       throw new Error('Optimization options require optimize check')
     if (values['as-of'] !== undefined && cmd !== 'cleanup check')
       throw new Error('--as-of requires cleanup check')
@@ -355,9 +316,63 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
     const file = resolve(values.config ?? 'architecture-kit.config.json')
     if (values.port !== undefined && cmd !== 'architecture watch')
       throw Error('--port requires architecture watch')
+
+    if (cmd === 'architecture check') {
+      const hasConfig = values.config !== undefined || existsSync(file)
+      const loaded = hasConfig ? await loadConfig(file, 'architecture', configOptions) : undefined
+      const targetRoot = loaded ? loaded.root : process.cwd()
+      const storageRoot = loaded ? loaded.storage.root : '.architecture-kit'
+      const checkResult = await lintArchitectureDocs(
+        targetRoot,
+        storageRoot,
+        loaded?.flows.architecture?.docsPolicy
+      )
+      if (machine) {
+        console.log(JSON.stringify(checkResult, null, 2))
+      } else {
+        process.stdout.write(renderArchitectureCheckMarkdown(checkResult))
+      }
+      return checkResult.ok ? 0 : 1
+    }
+
+    if (cmd === 'architecture context') {
+      const targetPaths = positionals.slice(2)
+      if (targetPaths.length === 0) {
+        throw new Error('Usage: architecture-kit architecture context <path...> [--json]')
+      }
+      const hasConfig = values.config !== undefined || existsSync(file)
+      const loaded = hasConfig ? await loadConfig(file, 'architecture', configOptions) : undefined
+      const targetRoot = loaded ? loaded.root : process.cwd()
+      const storageRoot = loaded ? loaded.storage.root : '.architecture-kit'
+      const publishedGraph = loaded
+        ? await readGraph(loaded).then(
+            (r) => r.graph,
+            () => undefined
+          )
+        : undefined
+      const ctxResult = await resolveChangeContext({
+        root: targetRoot,
+        storageRoot,
+        paths: targetPaths,
+        ...(publishedGraph ? { graph: publishedGraph } : {}),
+        ...(loaded?.gate ? { gate: loaded.gate } : {})
+      })
+      if (machine) {
+        console.log(JSON.stringify(ctxResult, null, 2))
+      } else {
+        process.stdout.write(renderChangeContextMarkdown(ctxResult))
+      }
+      return 0
+    }
+
     if (cmd === 'architecture mcp') {
+      const loc = await workspaceLocation(file, configOptions)
+      const gate = await loadConfig(file, 'gate', configOptions).then(
+        (c) => c.gate,
+        () => undefined
+      )
       await serveMcp(
-        await workspaceLocation(file, configOptions),
+        { ...loc, ...(gate ? { gate } : {}) },
         controller.signal,
         ARCHITECTURE_KIT_VERSION
       )
@@ -366,11 +381,10 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
     if (cmd === 'architecture init-docs' || cmd === 'architecture watch') {
       const config = await loadConfig(file, 'architecture', configOptions)
       if (cmd === 'architecture init-docs') {
-        await initDocs(config, file)
+        await initDocs(config, file, { force: Boolean(values.force) })
       } else {
         const port = Number(values.port ?? 4192)
-        if (!Number.isInteger(port) || port < 0 || port > 65535)
-          throw Error('Invalid preview port')
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Invalid preview port')
         await watchWorkspace(
           config,
           file,
@@ -389,15 +403,12 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         throw new Error('Capture requires a registered profile with capture entries')
       const [name, ...args] = positionals.slice(2)
       const entryScript = name ? activeProfile.captureEntries[name] : undefined
-      if (!name || !entryScript)
-        throw new Error('See optimize capture --help')
+      if (!name || !entryScript) throw new Error('See optimize capture --help')
       const child = spawn(
         name === 'media' ? 'python3' : process.execPath,
         [
           activeProfile.resolveResource(activeProfile.prefix + 'probes/' + entryScript),
-          ...(['stamp', 'content-performance', 'lazy-loading'].includes(name)
-            ? [name]
-            : []),
+          ...(['stamp', 'content-performance', 'lazy-loading'].includes(name) ? [name] : []),
           ...args
         ],
         { cwd: config.root, stdio: 'inherit', signal: controller.signal }
@@ -418,11 +429,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
     }
     if (cmd.startsWith('skill ')) {
       console.log(
-        await installRepairSkill(
-          dirname(file),
-          cmd.startsWith('skill update'),
-          positionals[2]
-        )
+        await installRepairSkill(dirname(file), cmd.startsWith('skill update'), positionals[2])
       )
       return 0
     }
@@ -446,9 +453,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
     const { root, inputPaths, ...settings } = config
     if (!flow) {
       console.log(
-        cmd === 'config show'
-          ? JSON.stringify(settings, null, 2)
-          : 'Configuration valid: ' + file
+        cmd === 'config show' ? JSON.stringify(settings, null, 2) : 'Configuration valid: ' + file
       )
       return 0
     }
@@ -474,10 +479,8 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
           ? 'check'
           : 'generate'
     )
-    const progress = (message: string) =>
-      console.error('[' + flow + '] ' + message)
-    if (flow !== 'architecture')
-      progress(round.runId + '/' + round.roundId + ' · ' + cmd)
+    const progress = (message: string) => console.error('[' + flow + '] ' + message)
+    if (flow !== 'architecture') progress(round.runId + '/' + round.roundId + ' · ' + cmd)
     Object.assign(response, { runId: round.runId, roundId: round.roundId })
     metadata = {
       config: settings,
@@ -528,9 +531,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       signal: controller.signal,
       checkConfiguredInputs
     })
-    const scopedProfile = roundScope.get<ProfilePlugin | undefined>(
-      DI_TOKENS.ActiveProfile
-    )
+    const scopedProfile = roundScope.get<ProfilePlugin | undefined>(DI_TOKENS.ActiveProfile)
 
     let regressed = false
     let result: unknown,
@@ -569,8 +570,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       })
       ;({ result, report, complete } = response)
     } else if (flow === 'cleanup') {
-      if (!config.flows.cleanup?.enabled)
-        throw new Error('Cleanup flow disabled')
+      if (!config.flows.cleanup?.enabled) throw new Error('Cleanup flow disabled')
       const cleanupPorts = roundScope.get<CleanupPorts>(DI_TOKENS.CleanupPorts)
       const checked = await check({
         root,
@@ -604,31 +604,36 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         ...(checked.debtAsOf ? { debtAsOf: checked.debtAsOf } : {})
       })
     } else {
-      if (!config.flows.architecture?.enabled)
-        throw new Error('Architecture flow disabled')
+      if (!config.flows.architecture?.enabled) throw new Error('Architecture flow disabled')
       const facts = await loadFacts()
       ;({ result, report } = generate(facts, config.flows.architecture.outputs))
-      if (config.flows.architecture.module) {
-        const collector = roundScope.get<ArchitectureCollectorPort>(
-          DI_TOKENS.ArchitectureCollector
-        )
-        const renderer = roundScope.get<ArchitectureRendererPort>(
-          DI_TOKENS.ArchitectureRenderer
-        )
-        const moduleArtifacts = await publishArchitectureModule({
-          root,
-          config: config.flows.architecture.module,
-          output: round.output,
-          signal: controller.signal,
-          preview: Boolean(canPublishPreview),
-          collector,
-          renderer
-        })
-        if ((await configuredInputs()) !== initialInputs || (canPublishPreview && !canPublishPreview()))
-          throw new Error('Module inputs changed during generation')
-        result = { ...(result as object), moduleArtifacts }
-        report += '\n[模块网站](' + moduleArtifacts.site + ')\n'
-      }
+      const collector = roundScope.get<ArchitectureCollectorPort>(DI_TOKENS.ArchitectureCollector)
+      const renderer = roundScope.get<ArchitectureRendererPort>(DI_TOKENS.ArchitectureRenderer)
+      const moduleArtifacts = await publishArchitectureModule({
+        root,
+        modules: config.flows.architecture.modules,
+        facts,
+        gate: config.gate,
+        output: round.output,
+        signal: controller.signal,
+        preview: Boolean(canPublishPreview),
+        collector,
+        renderer
+      })
+      if (
+        (await configuredInputs()) !== initialInputs ||
+        (canPublishPreview && !canPublishPreview())
+      )
+        throw new Error('Module inputs changed during generation')
+      result = { ...(result as object), moduleArtifacts }
+      report +=
+        '\n[架构门户](' +
+        moduleArtifacts.site +
+        ') · [Agent 索引](' +
+        moduleArtifacts.llms +
+        ') · [Agent 模块卡](' +
+        moduleArtifacts.agentIndex +
+        ')\n'
       metadata.inputDigest = facts.inputDigest
     }
     if (controller.signal.aborted) throw new Error('Interrupted')
@@ -643,7 +648,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       status: response.status,
       resultDigest: digest(result)
     })
-    if (flow === 'architecture' && config.flows.architecture?.module && complete) {
+    if (flow === 'architecture' && complete) {
       await markCurrent(config, round)
     }
     if (flow !== 'architecture')
@@ -654,9 +659,7 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
       )
     if (!complete)
       console.error(
-        'Incomplete execution. See ' +
-          response.reportPath +
-          ' and individual tool/hook records.'
+        'Incomplete execution. See ' + response.reportPath + ' and individual tool/hook records.'
       )
     console.log(
       machine
@@ -679,13 +682,9 @@ export async function main(argv: string[], canPublishPreview?: () => boolean): P
         error: message
       }).catch((e) => console.error(e))
     console.error(
-      message +
-        (message.includes('ENOENT')
-          ? ' (check --config or run architecture-kit init)'
-          : '')
+      message + (message.includes('ENOENT') ? ' (check --config or run architecture-kit init)' : '')
     )
-    if (machine)
-      console.log(JSON.stringify({ ...response, status: 'incomplete' }))
+    if (machine) console.log(JSON.stringify({ ...response, status: 'incomplete' }))
     return controller.signal.aborted ? 130 : 2
   } finally {
     process.removeListener('SIGINT', interrupt)

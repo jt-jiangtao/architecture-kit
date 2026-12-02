@@ -54,20 +54,13 @@ export interface RoundScopeOptions {
   checkConfiguredInputs?: (() => Promise<void>) | undefined
 }
 
-export function createRoundScope(
-  parent: Container,
-  options: RoundScopeOptions
-): Container {
+export function createRoundScope(parent: Container, options: RoundScopeOptions): Container {
   const child = new Container({ parent })
   const profiles = parent.get<ProfileRegistry>(DI_TOKENS.ProfileRegistry)
-  const activeProfile = options.config.profile
-    ? profiles.get(options.config.profile)
-    : undefined
+  const activeProfile = options.config.profile ? profiles.get(options.config.profile) : undefined
 
   child.bind<ResolvedConfig>(DI_TOKENS.ResolvedConfig).toConstantValue(options.config)
-  child
-    .bind<ProfilePlugin | undefined>(DI_TOKENS.ActiveProfile)
-    .toConstantValue(activeProfile)
+  child.bind<ProfilePlugin | undefined>(DI_TOKENS.ActiveProfile).toConstantValue(activeProfile)
   child.bind<AbortSignal>(DI_TOKENS.AbortSignal).toConstantValue(options.signal)
   if (options.round) {
     child.bind<Round>(DI_TOKENS.Round).toConstantValue(options.round)
@@ -82,28 +75,20 @@ export function createRoundScope(
       const hookRunner = ctx.get<typeof runHook>(DI_TOKENS.HookRunner)
       const evidenceWriter = ctx.get<typeof writeEvidence>(DI_TOKENS.EvidenceWriter)
       const debtReader = ctx.get<typeof readDebt>(DI_TOKENS.DebtReader)
-      const workspaceDigest = ctx.get<typeof computeWorkspaceDigest>(
-        DI_TOKENS.WorkspaceDigest
-      )
+      const workspaceDigest = ctx.get<typeof computeWorkspaceDigest>(DI_TOKENS.WorkspaceDigest)
       const auditRunner = profile?.runAudit ?? actionDriverProfile.runAudit
       const knipProfileResolver = profile
         ? (ref: string) =>
-            ref.startsWith(profile.prefix)
-              ? profile.resolveResource(ref)
-              : resolve(cfg.root, ref)
+            ref.startsWith(profile.prefix) ? profile.resolveResource(ref) : resolve(cfg.root, ref)
         : undefined
 
       return {
-        runKnip: (r, m, c, s) =>
-          knipRunner(r, m, c, s, undefined, knipProfileResolver),
+        runKnip: (r, m, c, s) => knipRunner(r, m, c, s, undefined, knipProfileResolver),
         runHook: hookRunner,
         writeEvidence: evidenceWriter,
         readDebt: debtReader,
         computeDigest: async () => {
-          const { inputDigest } = await workspaceDigest(
-            cfg.root,
-            cfg.storage.root
-          )
+          const { inputDigest } = await workspaceDigest(cfg.root, cfg.storage.root)
           if (options.checkConfiguredInputs) {
             await options.checkConfiguredInputs()
           }
@@ -117,6 +102,7 @@ export function createRoundScope(
   child
     .bind<GatePorts>(DI_TOKENS.GatePorts)
     .toDynamicValue((ctx: ResolutionContext): GatePorts => {
+      const cfg = ctx.get<ResolvedConfig>(DI_TOKENS.ResolvedConfig)
       const processRunner = ctx.get<ProcessPort['run']>(DI_TOKENS.ProcessRunner)
       return {
         runCommand: (root, argv, opts) => {
@@ -125,7 +111,13 @@ export function createRoundScope(
           return processRunner(workdir, argv, opts.signal, env)
         },
         runBuiltin: (root, builtinId, opts, signal, context) =>
-          runBuiltinGateCheck(root, builtinId, opts, signal, context),
+          runBuiltinGateCheck(root, builtinId, opts, signal, {
+            ...context,
+            storageRoot: cfg.storage.root,
+            ...(cfg.flows.architecture?.docsPolicy
+              ? { docsPolicy: cfg.flows.architecture.docsPolicy }
+              : {})
+          }),
         progress: (line) => console.error(line)
       }
     })

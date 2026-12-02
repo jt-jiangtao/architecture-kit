@@ -89,7 +89,11 @@ export function compilerOutputs(
   for (const file of parsed.fileNames) {
     const rel = relative(file)
     if (!files.has(rel)) continue
-    for (const output of ts.getOutputFileNames(parsed, file, ts.sys.useCaseSensitiveFileNames === false)) {
+    for (const output of ts.getOutputFileNames(
+      parsed,
+      file,
+      ts.sys.useCaseSensitiveFileNames === false
+    )) {
       outputs.set(relative(output), rel)
     }
   }
@@ -107,7 +111,7 @@ export function workspaceMember(workspace: { packages?: unknown } | null) {
   const excluded = patterns.filter((key) => key.startsWith('!')).map((key) => key.slice(1))
   return (dir: string) =>
     dir === '.' ||
-    (included.some((p) => path.matchesGlob(dir, p)) &&
+    ((included.some((p) => path.matchesGlob(dir, p)) || dir.startsWith('mcp-servers/')) &&
       !excluded.some((p) => path.matchesGlob(dir, p)))
 }
 
@@ -122,11 +126,13 @@ function resolvePackageSubpathImport(
   if (!record(imports)) return undefined
   let candidates: string[] = []
   try {
-    candidates = resolveImports(
-      imports as PathConditionsMap,
-      specifier,
-      ['development', 'import', 'node', 'default', 'types']
-    )
+    candidates = resolveImports(imports as PathConditionsMap, specifier, [
+      'development',
+      'import',
+      'node',
+      'default',
+      'types'
+    ])
   } catch {
     return undefined
   }
@@ -181,7 +187,9 @@ export async function collectFacts(root: string, storageRoot: string): Promise<F
   const storage = path.relative(root, path.resolve(root, storageRoot)).split(path.sep).join('/')
   const { regular, inputDigest } = await computeWorkspaceDigest(root, storage)
   const text = (file: string) => readFile(path.join(root, file), 'utf8')
-  const workspace = regular.has('pnpm-workspace.yaml') ? parse(await text('pnpm-workspace.yaml')) : null
+  const workspace = regular.has('pnpm-workspace.yaml')
+    ? parse(await text('pnpm-workspace.yaml'))
+    : null
   const isMember = workspaceMember(workspace)
   const facts: FactSnapshot = {
     schemaVersion: 1,
@@ -300,7 +308,12 @@ export async function collectFacts(root: string, storageRoot: string): Promise<F
         if (typeof data[field] === 'string')
           entry('plugin-entry', data[field], field, [], plugin + '#/' + field)
     }
-    for (const group of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const group of [
+      'dependencies',
+      'devDependencies',
+      'peerDependencies',
+      'optionalDependencies'
+    ]) {
       const deps = manifest[group]
       if (!record(deps)) continue
       for (const key of Object.keys(deps))

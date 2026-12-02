@@ -10,6 +10,7 @@
     }
   },
   "dependencies": {
+    "@architecture-kit/analyzers": "workspace:*",
     "@architecture-kit/core-ir": "workspace:*",
     "@architecture-kit/ports": "workspace:*",
     "@architecture-kit/runtime": "workspace:*"

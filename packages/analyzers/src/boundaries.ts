@@ -3,7 +3,11 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
-import type { GateFinding } from '@architecture-kit/core-ir'
+import {
+  ArchitectureDocsPolicySchema,
+  type ArchitectureDocsPolicy,
+  type GateFinding
+} from '@architecture-kit/core-ir'
 import type { GateBuiltinContext, GateBuiltinRunResult } from '@architecture-kit/ports'
 import {
   runGoArchBoundariesCheck,
@@ -14,6 +18,7 @@ import {
   runTsDiBoundariesCheck,
   runTsHygieneGuardsCheck
 } from './code-guards.js'
+import { lintArchitectureDocs } from './doc-linter.js'
 
 export interface BoundaryWorkspacePackage {
   name: string
@@ -438,7 +443,12 @@ export function runLazyImportsCheck(
         continue
       }
       if (!/\.tsx?$/.test(file) || file.endsWith('.d.ts')) continue
-      const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+      const source = ts.createSourceFile(
+        file,
+        readFileSync(file, 'utf8'),
+        ts.ScriptTarget.Latest,
+        true
+      )
       for (const statement of source.statements) {
         if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
           continue
@@ -455,8 +465,12 @@ export function runLazyImportsCheck(
           })
           continue
         }
-        const target = ts.resolveModuleName(name.slice(0, -5), file, parsed.options, ts.sys)
-          .resolvedModule
+        const target = ts.resolveModuleName(
+          name.slice(0, -5),
+          file,
+          parsed.options,
+          ts.sys
+        ).resolvedModule
         if (!target) {
           findings.push({
             ruleId: 'lazy-import-unresolved',
@@ -538,6 +552,42 @@ export async function runBuiltinGateCheck(
       return runSwiftGuardrailsCheck(root, options, context)
     case 'ts-hygiene-guards':
       return runTsHygieneGuardsCheck(root, options, context)
+    case 'architecture-docs': {
+      const { storageRoot: rawStorageOpt, ...rawPolicyOpts } = options ?? {}
+      if (rawStorageOpt !== undefined && typeof rawStorageOpt !== 'string') {
+        throw new Error('architecture-docs: storageRoot must be a string')
+      }
+      const storageRoot =
+        typeof rawStorageOpt === 'string'
+          ? rawStorageOpt
+          : (context?.storageRoot ?? '.architecture-kit')
+      const parsedOverrides = ArchitectureDocsPolicySchema.partial()
+        .strict()
+        .parse(rawPolicyOpts) as Partial<ArchitectureDocsPolicy>
+      const mergedPolicy: Partial<ArchitectureDocsPolicy> = {
+        ...(context?.docsPolicy ?? {}),
+        ...Object.fromEntries(
+          Object.entries(parsedOverrides).filter(([, value]) => value !== undefined)
+        )
+      }
+      const result = await lintArchitectureDocs(root, storageRoot, mergedPolicy)
+      const findings: GateFinding[] = result.findings.map((f) => ({
+        ruleId: f.ruleId,
+        level: f.severity,
+        file: f.file,
+        ...(f.line !== undefined ? { line: f.line } : {}),
+        message: f.message
+      }))
+      const errorCount = findings.filter((f) => f.level === 'error').length
+      return {
+        ok: result.ok,
+        exitCode: result.ok ? 0 : 1,
+        summary: result.ok
+          ? `Architecture docs: ${result.checkedFiles} item(s) checked, 0 errors.`
+          : `Architecture docs: ${errorCount} error(s) found across ${result.checkedFiles} item(s).`,
+        findings
+      }
+    }
     default:
       return {
         ok: false,

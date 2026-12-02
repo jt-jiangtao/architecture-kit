@@ -1,17 +1,21 @@
 import { z } from 'zod'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep, win32 } from 'node:path'
-import type { FlowName, GateProfileName } from '@architecture-kit/core-ir'
+import {
+  ArchitectureDocsPolicySchema,
+  DEFAULT_ARCHITECTURE_DOCS_POLICY,
+  type ArchitectureDocsPolicy,
+  type FlowName,
+  type GateProfileName
+} from '@architecture-kit/core-ir'
 import type {
   AgentToolingConfig,
   ArchitectureConfig,
-  ArchitectureModule,
   CleanupConfig,
   GateCheckConfig,
   GateConfig,
   HookConfig,
   HookPhase,
-  LegacyModule,
   OptimizeConfig,
   OptimizeTask,
   ProfilePlugin,
@@ -21,10 +25,11 @@ import type {
 } from '@architecture-kit/ports'
 import { confinePath, hasErrnoCode } from '@architecture-kit/runtime'
 
+export { ArchitectureDocsPolicySchema, DEFAULT_ARCHITECTURE_DOCS_POLICY }
 export type {
   AgentToolingConfig,
   ArchitectureConfig,
-  ArchitectureModule,
+  ArchitectureDocsPolicy,
   CleanupConfig,
   FlowName,
   GateCheckConfig,
@@ -32,7 +37,6 @@ export type {
   GateProfileName,
   HookConfig,
   HookPhase,
-  LegacyModule,
   OptimizeConfig,
   OptimizeTask,
   ProfileRegistry,
@@ -87,7 +91,10 @@ export const HookEntrySchema = z
     id: nonemptyString('hooks.id').regex(/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/, 'hooks.id: unsafe ID'),
     required: z.boolean(),
     script: nonemptyString('hooks.script').optional(),
-    command: z.array(nonemptyString('hooks.command')).min(1, 'hooks.command: expected nonempty argv').optional()
+    command: z
+      .array(nonemptyString('hooks.command'))
+      .min(1, 'hooks.command: expected nonempty argv')
+      .optional()
   })
   .superRefine((hook, ctx) => {
     const hasScript = hook.script !== undefined
@@ -144,7 +151,8 @@ export const CleanupConfigSchema = z.strictObject({
 
 export const ArchitectureConfigSchema = z.strictObject({
   enabled: z.boolean(),
-  outputs: distinctChoicesSchema('architecture.outputs', outputs)
+  outputs: distinctChoicesSchema('architecture.outputs', outputs),
+  docsPolicy: ArchitectureDocsPolicySchema.optional()
 })
 
 const OptimizeBaseTaskSchema = z.strictObject({
@@ -197,21 +205,6 @@ export const OptimizeConfigSchema = z
       }
     }
   })
-
-export const LegacyModuleSchema = z.strictObject({
-  symbols: z.array(nonemptyString('symbols')),
-  manifest: localPathSchema('manifest'),
-  entry: localPathSchema('entry'),
-  tsconfig: localPathSchema('tsconfig'),
-  model: localPathSchema('model'),
-  component: nonemptyString('component'),
-  view: nonemptyString('view'),
-  adr: localPathSchema('adr'),
-  repository: nonemptyString('repository').regex(
-    /^https:\/\/[\w.-]+(?:\/[\w.-]+){2,}$/,
-    'repository: expected HTTPS Git repository URL'
-  )
-})
 
 const gateProfileNames = ['local', 'presubmit', 'ci', 'release'] as const
 
@@ -272,7 +265,8 @@ export const AgentToolingConfigSchema = z.strictObject({
   enabled: z.boolean().default(true),
   policyFile: localPathSchema('agent.policyFile').optional(),
   toolchainFile: localPathSchema('agent.toolchainFile').optional(),
-  servicesFile: localPathSchema('agent.servicesFile').optional()
+  servicesFile: localPathSchema('agent.servicesFile').optional(),
+  changesDir: localPathSchema('agent.changesDir').optional()
 })
 
 export const RootConfigSchema = z.strictObject({
@@ -292,13 +286,7 @@ export const RootConfigSchema = z.strictObject({
   gate: localPathSchema('gate').optional(),
   agent: localPathSchema('agent').optional(),
   profile: nonemptyString('profile').optional(),
-  allowApply: z.boolean().optional(),
-  architectureModule: z
-    .union([
-      localPathSchema('architectureModule'),
-      z.strictObject({ scan: z.array(localPathSchema('scan entry')) })
-    ])
-    .optional()
+  allowApply: z.boolean().optional()
 })
 
 export function generateConfigJsonSchema() {
@@ -325,6 +313,16 @@ function parseSchema<T>(schema: z.ZodType<T>, raw: unknown, label: string): T {
   invalid(pathStr, first.message)
 }
 
+export function resolveArchitectureDocsPolicy(raw?: unknown): ArchitectureDocsPolicy {
+  if (raw === undefined) {
+    return {
+      ...DEFAULT_ARCHITECTURE_DOCS_POLICY,
+      forbidPatterns: [...DEFAULT_ARCHITECTURE_DOCS_POLICY.forbidPatterns]
+    }
+  }
+  return parseSchema(ArchitectureDocsPolicySchema, raw, 'architecture.docsPolicy')
+}
+
 const defaultRoot = {
   schemaVersion: 1,
   storage: { root: '.architecture-kit', output: 'output' },
@@ -335,7 +333,7 @@ const defaultRoot = {
   }
 }
 
-const defaults: Required<ResolvedConfig['flows']> = {
+const defaults = {
   cleanup: {
     enabled: true,
     reportPackages: [],
@@ -448,7 +446,7 @@ async function parseRoot(file: string, registry: ProfileRegistry) {
   }
 
   const flowFiles: Partial<Record<FlowName, string>> = {}
-  const flowRefs = activeProfile ? activeProfile.flowSources : raw.flows ?? {}
+  const flowRefs = activeProfile ? activeProfile.flowSources : (raw.flows ?? {})
   for (const name of flowNames) {
     if (Object.hasOwn(flowRefs, name) && flowRefs[name] !== undefined) {
       flowFiles[name] = flowRefs[name]!
@@ -462,11 +460,7 @@ async function parseRoot(file: string, registry: ProfileRegistry) {
   })
 
   async function inputFile(value: unknown, field: string): Promise<string> {
-    if (
-      activeProfile &&
-      typeof value === 'string' &&
-      value.startsWith(activeProfile.prefix)
-    ) {
+    if (activeProfile && typeof value === 'string' && value.startsWith(activeProfile.prefix)) {
       if (!(await stat(activeProfile.resolveResource(value))).isFile()) {
         invalid(field, 'expected profile file')
       }
@@ -496,7 +490,6 @@ async function parseRoot(file: string, registry: ProfileRegistry) {
     flowFiles,
     gateFile: raw.gate,
     agentFile: raw.agent,
-    architectureModule: raw.architectureModule,
     inputPaths,
     inputFile,
     activeProfile,
@@ -616,8 +609,7 @@ export async function loadConfig(
     inputPaths,
     inputFile,
     activeProfile,
-    allowApply,
-    architectureModule
+    allowApply
   } = await parseRoot(file, registry)
 
   const flows: ResolvedConfig['flows'] = {}
@@ -625,6 +617,16 @@ export async function loadConfig(
   for (const name of selectedFlows) {
     const path = flowFiles[name]
     if (!path) {
+      if (name === 'architecture' && !activeProfile) {
+        const modules = discover ? await discover(root, storage.root, inputFile) : undefined
+        flows.architecture = {
+          enabled: true,
+          outputs: [...outputs],
+          docsPolicy: resolveArchitectureDocsPolicy(),
+          ...(modules && modules.length ? { modules } : {})
+        }
+        continue
+      }
       if (only) invalid(name, 'flow not registered')
       continue
     }
@@ -638,52 +640,12 @@ export async function loadConfig(
       flows.cleanup = await resolveCleanup(inputFile, raw)
     } else {
       const c = parseSchema(ArchitectureConfigSchema, raw, 'architecture')
+      const modules = discover ? await discover(root, storage.root, inputFile) : undefined
       flows.architecture = {
         enabled: c.enabled,
-        outputs: c.outputs
-      }
-      if (architectureModule === undefined) {
-        const entries = discover ? await discover(root, storage.root, inputFile) : []
-        if (entries.length) flows.architecture.module = { ...entries[0]!, scan: entries }
-      } else if (typeof architectureModule === 'object' && architectureModule !== null) {
-        const entries: ScanEntry[] = []
-        for (const value of architectureModule.scan) {
-          const entry = await inputFile(value, 'scan entry')
-          let directory = dirname(entry)
-          while (
-            !(await stat(join(root, directory, 'package.json')).catch(() => null))?.isFile()
-          ) {
-            if (directory === '.') invalid('scan entry', 'missing package.json for ' + entry)
-            directory = dirname(directory)
-          }
-          entries.push({
-            entry,
-            manifest: await inputFile(join(directory, 'package.json'), 'manifest'),
-            tsconfig: await inputFile(join(directory, 'tsconfig.json'), 'tsconfig')
-          })
-        }
-        if (!entries.length || new Set(entries.map((e) => e.manifest)).size !== entries.length) {
-          invalid('architectureModule.scan', 'expected distinct package entries')
-        }
-        flows.architecture.module = { ...entries[0]!, scan: entries }
-      } else {
-        const descriptor = await inputFile(architectureModule, 'architectureModule')
-        const m = parseSchema(
-          LegacyModuleSchema,
-          await readJson(resolve(root, descriptor)),
-          descriptor
-        )
-        flows.architecture.module = {
-          symbols: m.symbols,
-          manifest: await inputFile(m.manifest, 'manifest'),
-          entry: await inputFile(m.entry, 'entry'),
-          tsconfig: await inputFile(m.tsconfig, 'tsconfig'),
-          model: await inputFile(m.model, 'model'),
-          adr: await inputFile(m.adr, 'adr'),
-          component: m.component,
-          view: m.view,
-          repository: m.repository
-        }
+        outputs: c.outputs,
+        docsPolicy: resolveArchitectureDocsPolicy(c.docsPolicy),
+        ...(modules && modules.length ? { modules } : {})
       }
     }
     if (only && !flows[name]?.enabled) invalid(name, 'flow disabled')
@@ -748,7 +710,8 @@ export async function loadConfig(
         : {}),
       ...(parsedAgent.servicesFile !== undefined
         ? { servicesFile: await inputFile(parsedAgent.servicesFile, 'agent.servicesFile') }
-        : {})
+        : {}),
+      ...(parsedAgent.changesDir !== undefined ? { changesDir: parsedAgent.changesDir } : {})
     }
   }
   return {

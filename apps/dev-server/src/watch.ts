@@ -12,6 +12,7 @@ const mime: Record<string, string> = {
   '.css': 'text/css',
   '.json': 'application/json',
   '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.c4': 'text/plain; charset=utf-8',
   '.likec4': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -28,7 +29,6 @@ export async function watchWorkspace(
   build: (canPublish: () => boolean) => Promise<number>,
   loadOptions: ConfigLoadOptions = {}
 ) {
-  if (!config.flows.architecture?.module) throw Error('Configure architectureModule first')
   let error = '',
     pending = false,
     stopped = false
@@ -44,6 +44,7 @@ export async function watchWorkspace(
     )
     return { version, error }
   }
+
   async function broadcastState() {
     if (!sseClients.size) return
     const payload = `data: ${JSON.stringify(await readState())}\n\n`
@@ -55,18 +56,15 @@ export async function watchWorkspace(
       }
     }
   }
-  // Subscribe to the module package and declared inputs. Watching the entire
-  // monorepo exhausts native watcher descriptors on large macOS worktrees.
+
   function inputFiles(c: ResolvedConfig) {
-    const module = c.flows.architecture?.module
-    if (!module) throw Error('Configure architectureModule first')
+    const mods = c.flows.architecture?.modules ?? []
     return [
       ...c.inputPaths.filter((p) => !p.includes(':')),
-      ...('scan' in module
-        ? module.scan.map((s) => dirname(s.manifest))
-        : [dirname(module.manifest)])
+      ...mods.map((m) => (m.dir === '.' ? c.root : dirname(join(c.root, m.manifest))))
     ].map((p) => resolve(c.root, p))
   }
+
   const watcher = watch(inputFiles(config), {
     ignoreInitial: true,
     followSymlinks: false,
@@ -81,18 +79,23 @@ export async function watchWorkspace(
             '.git',
             '.architecture-kit',
             'dist',
+            'build',
+            'out',
             'coverage',
             'artifacts',
             'workbench',
-            '.cache'
+            '.cache',
+            '.local'
           ].includes(p)
         )
   })
+
   function schedule() {
     pending = true
     clearTimeout(timer)
     timer = setTimeout(start, 300)
   }
+
   function start() {
     if (building || stopped) return
     building = (async () => {
@@ -103,34 +106,30 @@ export async function watchWorkspace(
           if (
             resolve(next.root, next.storage.root) !== storage ||
             next.storage.output !== config.storage.output
-          )
+          ) {
             throw Error('Storage configuration changed; restart architecture watch')
+          }
           watcher.add(inputFiles(next))
           const code = await build(() => !pending && !stopped && !signal.aborted)
           if (signal.aborted || stopped) break
           if (code !== 0) throw Error('本次构建失败，详见 watch 终端。')
-          const { graph, snapshot } = await readGraph(config)
-          if (graph.modules) {
-            const guide = JSON.parse(
-              await readFile(join(snapshot.site, 'reading-guide.json'), 'utf8')
-            ) as { types: { file: string }[] }
-            watcher.add([...new Set(guide.types.map((t) => join(config.root, t.file)))])
-          }
-          watcher.add(
-            (graph.modules ?? [graph]).flatMap((m) =>
-              [...m.apis, ...m.decisions.flatMap((d) => d.tests)].map((row) =>
-                join(config.root, row.file)
-              )
-            )
-          )
+          const { graph } = await readGraph(config)
+          watcher.add([
+            ...new Set([
+              ...graph.types.map((t) => join(config.root, t.file)),
+              ...graph.documents.map((d) => join(config.root, d.file)),
+              ...graph.modules.flatMap((m) => m.apis.map((a) => join(config.root, a.file)))
+            ])
+          ])
           error = ''
         } catch (e) {
           const missing = (e as NodeJS.ErrnoException)?.path
           if (
             (e as NodeJS.ErrnoException)?.code === 'ENOENT' &&
             missing?.startsWith(config.root + sep)
-          )
+          ) {
             watcher.add(missing)
+          }
           error = String(e)
         } finally {
           await broadcastState().catch(() => {})
@@ -140,11 +139,13 @@ export async function watchWorkspace(
       building = undefined
     })
   }
+
   const ready = new Promise<void>((ok, fail) => {
     watcher.once('ready', ok)
     watcher.once('error', fail)
   })
   watcher.on('all', schedule)
+
   const server = createServer(async (req, res) => {
     try {
       const address = server.address()
@@ -183,10 +184,13 @@ export async function watchWorkspace(
       const filename = path.endsWith('/') ? path.slice(1) + 'index.html' : path.slice(1)
       if (snapshot) {
         const file = resolve(snapshot.site, filename)
-        if (!file.startsWith(snapshot.site + sep) || (await realpath(file)) !== file)
+        if (!file.startsWith(snapshot.site + sep) || (await realpath(file)) !== file) {
           throw Error('Invalid asset')
+        }
         body = await readFile(file)
-      } else if (path !== '/') throw Error('No build')
+      } else if (path !== '/') {
+        throw Error('No build')
+      }
       const extension = extname(filename)
       if (extension === '.html') {
         const displayed = JSON.stringify(snapshot?.version ?? '')
@@ -207,18 +211,22 @@ export async function watchWorkspace(
       res.end()
     }
   })
+
   try {
     await new Promise<void>((ok, fail) => {
       server.once('error', fail)
       server.listen(port, '127.0.0.1', ok)
     })
     const address = server.address()
-    console.error('Architecture preview http://127.0.0.1:' + (typeof address === 'object' && address?.port))
+    console.error(
+      'Architecture preview http://127.0.0.1:' + (typeof address === 'object' && address?.port)
+    )
     await ready
     pending = true
     start()
-    if (!signal.aborted)
+    if (!signal.aborted) {
       await new Promise<void>((ok) => signal.addEventListener('abort', () => ok(), { once: true }))
+    }
   } finally {
     stopped = true
     clearTimeout(timer)

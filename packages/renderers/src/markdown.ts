@@ -1,161 +1,11 @@
-import { compareStrings } from '@architecture-kit/core-ir'
-import type {
-  ArchitectureGraph,
-  ArchitectureIndexResult,
-  CleanupResult,
-  FactSnapshot,
-  OptimizeResultTask
-} from '@architecture-kit/core-ir'
+import type { CleanupResult, OptimizeResultTask } from '@architecture-kit/core-ir'
 
-export function renderArchitectureIndex(
-  facts: FactSnapshot,
-  outputs: readonly string[]
-): { result: ArchitectureIndexResult; report: string } {
-  const entries = facts.entries.filter((row) => row.kind === 'export')
-  const modules = outputs.includes('module-index')
-    ? entries.map((row) => ({
-        package: row.package,
-        subpath: row.subpath,
-        conditions: row.conditions,
-        target: row.target,
-        sourceRef: row.sourceRef,
-        unresolved: row.source === null
-      }))
-    : []
-  const sources = outputs.includes('source-index')
-    ? entries
-        .flatMap((row) =>
-          row.source
-            ? [
-                {
-                  file: row.source,
-                  package: row.package,
-                  subpath: row.subpath,
-                  conditions: row.conditions
-                }
-              ]
-            : []
-        )
-        .sort((a, b) => compareStrings(a.file, b.file))
-    : []
-  const result: ArchitectureIndexResult = { schemaVersion: 1, modules, sources }
-  const lines = ['# Architecture index', '']
-  if (outputs.includes('module-index')) {
-    lines.push(
-      '## Modules',
-      '',
-      ...result.modules.map(
-        (row) =>
-          `- \`${row.package}\` \`${row.subpath}\` [${row.conditions.join('/')}] → \`${row.target}\`${row.unresolved ? ' (unresolved)' : ''}`
-      ),
-      ''
-    )
-  }
-  if (outputs.includes('source-index')) {
-    lines.push(
-      '## Sources',
-      '',
-      ...result.sources.map(
-        (row) =>
-          `- \`${row.file}\` → \`${row.package}\` \`${row.subpath}\` [${row.conditions.join('/')}]`
-      ),
-      ''
-    )
-  }
-  return { result, report: lines.join('\n') }
-}
-
-export function renderModuleMarkdown(graph: ArchitectureGraph, preview: boolean): string {
-  const link = (item: { name: string; sourceUrl: string }) =>
-    '- [' + item.name + '](' + (preview ? 'site/' : '') + item.sourceUrl + ')'
-  return (
-    [
-      '# ' + graph.component.title,
-      graph.component.description,
-      graph.apis.map(link).join('\n'),
-      graph.decisions.map((d) => '[' + d.title + '](decision.md)').join('\n')
-    ].join('\n\n') + '\n'
-  )
-}
-
-export function renderDecisionMarkdown(graph: ArchitectureGraph, preview: boolean): string {
-  const link = (item: { name: string; sourceUrl: string }) =>
-    '- [' + item.name + '](' + (preview ? 'site/' : '') + item.sourceUrl + ')'
-  return (
-    graph.decisions
-      .map((d) =>
-        [
-          '# ' + d.title,
-          d.body,
-          graph.apis
-            .filter((a) => d.affectedApis.includes(a.id))
-            .map(link)
-            .join('\n'),
-          d.tests.map(link).join('\n')
-        ].join('\n\n')
-      )
-      .join('\n\n') + '\n'
-  )
-}
-
-export function renderLlmsTxt(graph: ArchitectureGraph): { llmsTxt: string; llmsFullTxt: string } {
-  const modules = [...(graph.modules ?? [graph])].sort((a, b) =>
-    compareStrings(a.package, b.package)
-  )
-  const shortLines = [
-    '# Architecture Kit Index',
-    '',
-    `> Mode: ${graph.mode} · Revision: ${graph.revision}`,
-    '',
-    '## Modules',
-    ''
-  ]
-  const fullLines = [
-    '# Architecture Kit Full Reference',
-    '',
-    `> Mode: ${graph.mode} · Revision: ${graph.revision}`,
-    ''
-  ]
-
-  for (const mod of modules) {
-    shortLines.push(
-      `- [${mod.component.title}](/modules/${mod.component.id}/index.html) (\`${mod.package}\`): ${mod.component.description.replace(/\s+/g, ' ').trim()}`
-    )
-    fullLines.push(`## ${mod.component.title} (\`${mod.package}\`)`, '')
-    if (mod.component.description.trim()) {
-      fullLines.push(mod.component.description.trim(), '')
-    }
-    if (mod.apis.length) {
-      fullLines.push('### Public APIs', '')
-      for (const api of [...mod.apis].sort((a, b) => compareStrings(a.id, b.id))) {
-        fullLines.push(`- \`${api.id}\` (${api.file}:${api.line})`)
-      }
-      fullLines.push('')
-    }
-    if (mod.decisions.length) {
-      fullLines.push('### Decisions', '')
-      for (const dec of [...mod.decisions].sort((a, b) => compareStrings(a.id, b.id))) {
-        fullLines.push(`- **${dec.id}**: ${dec.title}`, `  ${dec.body.replace(/\s+/g, ' ').trim()}`)
-      }
-      fullLines.push('')
-    }
-  }
-
-  if (graph.relations?.length) {
-    fullLines.push('## Component Relations', '')
-    for (const rel of [...graph.relations].sort(
-      (a, b) => compareStrings(a.from, b.from) || compareStrings(a.to, b.to)
-    )) {
-      fullLines.push(`- \`${rel.from}\` -> \`${rel.to}\`${rel.label ? `: ${rel.label}` : ''}`)
-    }
-    fullLines.push('')
-  }
-
-  return {
-    llmsTxt: shortLines.join('\n') + '\n',
-    llmsFullTxt: fullLines.join('\n')
-  }
-}
+export {
+  renderArchitectureCheckMarkdown,
+  renderChangeContextMarkdown,
+  renderLlmsTxt,
+  renderModuleAgentCard
+} from './agent-artifacts.js'
 
 export function renderCleanupReport(result: CleanupResult): string {
   const lines = [
@@ -207,7 +57,10 @@ export function renderCleanupTasks(result: CleanupResult, runId: string, roundId
     lines.push('**证据不完整。先解决下列阻断并重跑 check，本轮不能用于删除。**', '')
   for (const gap of result.coverageGaps) {
     lines.push(
-      '- [ ] 排查 ' + gap.reason + (gap.file ? '，打开 [' + gap.file + '](' + gap.file + ')' : '') + '。'
+      '- [ ] 排查 ' +
+        gap.reason +
+        (gap.file ? '，打开 [' + gap.file + '](' + gap.file + ')' : '') +
+        '。'
     )
     if (gap.file?.startsWith('hooks/'))
       lines.push('  在该目录查看实际命令、退出码及非空的 stdout.log / stderr.log，再从项目根复现。')
@@ -218,7 +71,11 @@ export function renderCleanupTasks(result: CleanupResult, runId: string, roundId
     lines.push(
       '- [ ] **' + task.level + '** `' + task.target + '` ' + finding.rule + ' ' + finding.symbol,
       '  - 任务 ID：`' + task.id + '`。允许操作：' + task.allowedActions.join(', ') + '。',
-      '  - 核验：' + task.verify.join('；') + '。阻断：' + (task.blockers.join(', ') || '无额外标记') + '。'
+      '  - 核验：' +
+        task.verify.join('；') +
+        '。阻断：' +
+        (task.blockers.join(', ') || '无额外标记') +
+        '。'
     )
     for (const ref of task.evidence)
       lines.push('  - [' + ref.file + '](' + ref.file + ') 中查找 `' + ref.id + '`。')
@@ -234,7 +91,7 @@ export function renderCleanupTasks(result: CleanupResult, runId: string, roundId
       ''
     )
     lines.push(
-      "在 output 目录读取候选：`jq '.candidates[] | select(.id == \"C-001\")' " +
+      '在 output 目录读取候选：`jq \'.candidates[] | select(.id == "C-001")\' ' +
         result.audit.ledger +
         '`。先看 targets、evidence、risk，再核对 allowedChanges。',
       ''

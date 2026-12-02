@@ -33,7 +33,11 @@ export async function current(config: Pick<ResolvedConfig, 'root' | 'storage'>) 
   if ((await realpath(receipt)) !== receipt) throw Error('Unexpected round receipt path')
   const status = JSON.parse(await readFile(receipt, 'utf8'))
   const site = join(dir, config.storage.output, 'site')
-  if (!site.startsWith(base + sep) || (await realpath(site)) !== site || status.status !== 'complete')
+  if (
+    !site.startsWith(base + sep) ||
+    (await realpath(site)) !== site ||
+    status.status !== 'complete'
+  )
     throw Error('Incomplete architecture snapshot')
   return { runId, roundId, site, version: runId + '/' + roundId }
 }
@@ -42,6 +46,17 @@ export async function readGraph(config: Pick<ResolvedConfig, 'root' | 'storage'>
   const snapshot = await current(config)
   const file = join(snapshot.site, 'architecture.graph.json')
   if ((await realpath(file)) !== file) throw Error('Unexpected graph path')
-  const graph: ArchitectureGraph = JSON.parse(await readFile(file, 'utf8'))
+  const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    (parsed as { schemaVersion?: unknown }).schemaVersion !== 2 ||
+    !Array.isArray((parsed as { modules?: unknown }).modules)
+  ) {
+    throw Error(
+      'Outdated architecture.graph.json (expected schemaVersion 2); re-run architecture-kit architecture generate'
+    )
+  }
+  const graph = parsed as ArchitectureGraph
   return { snapshot, graph }
 }

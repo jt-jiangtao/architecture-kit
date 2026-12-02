@@ -42,6 +42,7 @@ function collectSpecifiers(file) {
 
 const packageLevel = {
   'core-ir': 0,
+  presets: 0,
   ports: 1,
   runtime: 2,
   config: 2,
@@ -50,11 +51,18 @@ const packageLevel = {
   'flow-architecture': 3,
   'flow-cleanup': 3,
   'flow-optimize': 3,
+  'flow-gate': 3,
+  'agent-tooling': 3,
   'profile-action-driver': 4
 }
 
-test('5-level workspace DAG boundaries hold across packages and apps', () => {
+test('5-level workspace DAG boundaries hold across all 13 packages and 4 apps', () => {
   const repoRoot = resolve('.')
+  const actualPackages = readdirSync(resolve(repoRoot, 'packages'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort()
+  assert.deepEqual(actualPackages, Object.keys(packageLevel).sort())
 
   for (const [pkgName, level] of Object.entries(packageLevel)) {
     const pkgSrc = resolve(repoRoot, 'packages', pkgName, 'src')
@@ -84,6 +92,11 @@ test('5-level workspace DAG boundaries hold across packages and apps', () => {
 
         if (pkgName === 'core-ir') {
           assert.ok(spec === 'zod', `${relFile} (Level 0) may only import zod, got ${spec}`)
+        } else if (pkgName === 'presets') {
+          assert.ok(
+            !spec.startsWith('@architecture-kit/'),
+            `${relFile} (Level 0 presets) must not depend on workspace packages, got ${spec}`
+          )
         } else if (pkgName === 'ports') {
           assert.ok(
             spec === '@architecture-kit/core-ir',
@@ -93,16 +106,19 @@ test('5-level workspace DAG boundaries hold across packages and apps', () => {
           assert.ok(
             !spec.startsWith('@architecture-kit/analyzers') &&
               !spec.startsWith('@architecture-kit/renderers') &&
+              !spec.startsWith('@architecture-kit/agent-tooling') &&
               !spec.startsWith('@architecture-kit/profile-'),
             `${relFile} (config) must not depend on ${spec}`
           )
         } else if (pkgName === 'renderers') {
           assert.ok(
             spec !== 'typescript' &&
+              spec !== 'typedoc' &&
               spec !== 'likec4' &&
               !spec.startsWith('@likec4/') &&
+              !spec.startsWith('@rspress/') &&
               !spec.startsWith('@architecture-kit/analyzers'),
-            `${relFile} (renderers) must remain parser-free, got ${spec}`
+            `${relFile} (renderers) must remain parser-free and bundler-free, got ${spec}`
           )
         } else if (pkgName.startsWith('flow-')) {
           assert.ok(
@@ -115,15 +131,25 @@ test('5-level workspace DAG boundaries hold across packages and apps', () => {
 
         if (spec.startsWith('@architecture-kit/')) {
           const depName = spec.slice('@architecture-kit/'.length).split('/')[0]
-          assert.ok(Object.hasOwn(packageLevel, depName), `${relFile} unknown workspace dep ${spec}`)
+          assert.ok(
+            Object.hasOwn(packageLevel, depName),
+            `${relFile} unknown workspace dep ${spec}`
+          )
           const depLevel = packageLevel[depName]
           assert.ok(
             depLevel <= level && depName !== pkgName,
             `${relFile} (L${level}) cannot depend on ${spec} (L${depLevel})`
           )
-          // Same-level rules among L2/L3:
+          // Same-level rules among L0/L2/L3:
+          if (level === 0 && depLevel === 0) {
+            assert.fail(`${relFile} L0 package cannot depend on sibling L0 ${spec}`)
+          }
           if (level === 2 && pkgName === 'config' && depLevel === 2) {
-            assert.equal(depName, 'runtime', `${relFile} L2 config may depend only on L0/L1/runtime`)
+            assert.equal(
+              depName,
+              'runtime',
+              `${relFile} L2 config may depend only on L0/L1/runtime`
+            )
           }
           if (level === 2 && pkgName === 'runtime' && depLevel === 2) {
             assert.fail(`${relFile} L2 runtime cannot depend on same-level ${spec}`)

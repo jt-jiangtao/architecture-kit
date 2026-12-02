@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, realpath, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import {
+  mkdtemp,
+  mkdir,
+  realpath,
+  readFile,
+  rm,
+  symlink,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { generateConfigJsonSchema, initConfig, loadConfig } from '@architecture-kit/config'
 
 const json = async (path, value) => writeFile(path, JSON.stringify(value))
-const read = async path => JSON.parse(await readFile(path, 'utf8'))
+const read = async (path) => JSON.parse(await readFile(path, 'utf8'))
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'kit-config-'))
@@ -14,10 +23,15 @@ async function setup(t) {
   const file = join(root, 'architecture-kit.config.json')
   await initConfig(file)
   const { flows } = await read(file)
-  return { root, file, cleanup: join(root, flows.cleanup), architecture: join(root, flows.architecture) }
+  return {
+    root,
+    file,
+    cleanup: join(root, flows.cleanup),
+    architecture: join(root, flows.architecture)
+  }
 }
 
-test('init fills missing registered files and preserves user edits', async t => {
+test('init fills missing registered files and preserves user edits', async (t) => {
   const { file, cleanup, architecture } = await setup(t)
   const edited = (await readFile(cleanup, 'utf8')) + '\n'
   await writeFile(cleanup, edited)
@@ -32,7 +46,7 @@ test('init fills missing registered files and preserves user edits', async t => 
   assert.deepEqual(config.flows.cleanup.hooks['check.start'], [])
 })
 
-test('flow-specific reads validate referenced files from the root file directory', async t => {
+test('flow-specific reads validate referenced files from the root file directory', async (t) => {
   const { root, file, cleanup, architecture } = await setup(t)
   const value = await read(cleanup)
   value.tools.knip.configFile = './knip.jsonc'
@@ -40,23 +54,32 @@ test('flow-specific reads validate referenced files from the root file directory
   await unlink(architecture)
   await assert.rejects(loadConfig(file, 'cleanup'), /knip.jsonc/)
   await writeFile(join(root, 'knip.jsonc'), '// native config\n{}')
-  assert.equal((await loadConfig(file, 'cleanup')).flows.cleanup.tools.knip.configFile, './knip.jsonc')
+  assert.equal(
+    (await loadConfig(file, 'cleanup')).flows.cleanup.tools.knip.configFile,
+    './knip.jsonc'
+  )
   await assert.rejects(loadConfig(file), /architecture\.json/)
   value.enabled = false
   await json(cleanup, value)
   await assert.rejects(loadConfig(file, 'cleanup'), /disabled/)
 })
 
-test('invalid options and hook definitions fail at validation', async t => {
+test('invalid options and hook definitions fail at validation', async (t) => {
   const { file, cleanup } = await setup(t)
   const good = await read(cleanup)
   for (const [change, error] of [
-    [c => delete c.reportPackages, /reportPackages/],
-    [c => c.unrecognized = true, /unrecognized/],
-    [c => c.hooks['check.end'] = [{ id:'x', required:true, script:'a', command:['b'] }], /script.*command|command.*script/],
-    [c => c.hooks['check.end'] = [{ id:'x', required:true, command:[''] }], /command/],
-    [c => c.hooks['check.end'] = Array(2).fill({ id:'x', required:false, command:['ok'] }), /duplicate/i],
-    [c => c.hooks['check.end'] = [{ id:'../bad', required:true, command:['ok'] }], /id/i],
+    [(c) => delete c.reportPackages, /reportPackages/],
+    [(c) => (c.unrecognized = true), /unrecognized/],
+    [
+      (c) => (c.hooks['check.end'] = [{ id: 'x', required: true, script: 'a', command: ['b'] }]),
+      /script.*command|command.*script/
+    ],
+    [(c) => (c.hooks['check.end'] = [{ id: 'x', required: true, command: [''] }]), /command/],
+    [
+      (c) => (c.hooks['check.end'] = Array(2).fill({ id: 'x', required: false, command: ['ok'] })),
+      /duplicate/i
+    ],
+    [(c) => (c.hooks['check.end'] = [{ id: '../bad', required: true, command: ['ok'] }]), /id/i]
   ]) {
     const mutated = structuredClone(good)
     change(mutated)
@@ -65,7 +88,7 @@ test('invalid options and hook definitions fail at validation', async t => {
   }
 })
 
-test('init and load reject escaping paths, including symlinks', async t => {
+test('init and load reject escaping paths, including symlinks', async (t) => {
   const { root, file } = await setup(t)
   const other = await mkdtemp(join(tmpdir(), 'kit-outside-'))
   t.after(() => rm(other, { recursive: true, force: true }))
@@ -74,16 +97,21 @@ test('init and load reject escaping paths, including symlinks', async t => {
   value.flows.cleanup = './outside/missing.json'
   await json(file, value)
   await assert.rejects(initConfig(file), /outside|escape/)
-  await assert.rejects(readFile(join(other, 'missing.json')), { code:'ENOENT' })
+  await assert.rejects(readFile(join(other, 'missing.json')), { code: 'ENOENT' })
   value.storage.root = '../unsafe'
   await json(file, value)
   await assert.rejects(loadConfig(file), /storage.root/)
 })
 
-test('validate rejects storage reserved for Git or dependencies and non-directory roots', async t => {
+test('validate rejects storage reserved for Git or dependencies and non-directory roots', async (t) => {
   const { root, file } = await setup(t)
   const value = await read(file)
-  for (const path of ['./.git/kit', '.GIT/kit', 'node_modules/kit', 'architecture-kit.config.json']) {
+  for (const path of [
+    './.git/kit',
+    '.GIT/kit',
+    'node_modules/kit',
+    'architecture-kit.config.json'
+  ]) {
     value.storage.root = path
     await json(file, value)
     await assert.rejects(loadConfig(file), /storage.root/)
@@ -94,7 +122,7 @@ test('validate rejects storage reserved for Git or dependencies and non-director
   await assert.rejects(loadConfig(file), /storage.root/)
 })
 
-test('a project alias resolves to its real root and exposes every selected flow input', async t => {
+test('a project alias resolves to its real root and exposes every selected flow input', async (t) => {
   const { root, cleanup } = await setup(t)
   const aliases = await mkdtemp(join(tmpdir(), 'kit-alias-'))
   t.after(() => rm(aliases, { recursive: true, force: true }))
@@ -108,11 +136,20 @@ test('a project alias resolves to its real root and exposes every selected flow 
   await json(cleanup, config)
   const selected = await loadConfig(file, 'cleanup')
   assert.equal(selected.root, await realpath(root))
-  assert.deepEqual(selected.inputPaths, ['architecture-kit.config.json', 'config/architecture-kit/cleanup.json', 'debt.json', 'end.mjs', 'knip.jsonc'])
-  assert.deepEqual((await loadConfig(file, 'architecture')).inputPaths, ['architecture-kit.config.json', 'config/architecture-kit/architecture.json'])
+  assert.deepEqual(selected.inputPaths, [
+    'architecture-kit.config.json',
+    'config/architecture-kit/cleanup.json',
+    'debt.json',
+    'end.mjs',
+    'knip.jsonc'
+  ])
+  assert.deepEqual((await loadConfig(file, 'architecture')).inputPaths, [
+    'architecture-kit.config.json',
+    'config/architecture-kit/architecture.json'
+  ])
 })
 
-test('a selected flow input may not point inside output storage even through a symlink', async t => {
+test('a selected flow input may not point inside output storage even through a symlink', async (t) => {
   const { root, file, cleanup } = await setup(t)
   await mkdir(join(root, '.architecture-kit'))
   await writeFile(join(root, '.architecture-kit', 'debt.json'), '[]')
@@ -124,10 +161,12 @@ test('a selected flow input may not point inside output storage even through a s
   await loadConfig(file, 'architecture')
 })
 
-test('storage overlap respects the existing directory spelling on case-insensitive filesystems', async t => {
+test('storage overlap respects the existing directory spelling on case-insensitive filesystems', async (t) => {
   const { root, file, cleanup } = await setup(t)
   await mkdir(join(root, 'Outputs'))
-  try { await realpath(join(root, 'outputs')) } catch (error) {
+  try {
+    await realpath(join(root, 'outputs'))
+  } catch (error) {
     if (error.code === 'ENOENT') return t.skip('case-sensitive filesystem')
     throw error
   }
@@ -141,14 +180,22 @@ test('storage overlap respects the existing directory spelling on case-insensiti
   await assert.rejects(loadConfig(file, 'cleanup'), /storage.root/)
 })
 
-test('cleanup and optimize can load even when the architecture module descriptor is absent', async t => {
+test('omitted flows.architecture uses clean-slate defaults while legacy architectureModule is rejected', async (t) => {
   const { file } = await setup(t)
   const before = await read(file)
   await json(file, { ...before, architectureModule: 'missing-module.json' })
-  for (const flow of ['cleanup', 'optimize']) {
-    assert.equal((await loadConfig(file, flow)).flows[flow].enabled, true)
+  await assert.rejects(loadConfig(file), /unrecognized.*architectureModule/i)
+
+  const minimal = {
+    schemaVersion: 1,
+    storage: { root: '.architecture-kit', output: 'output' }
   }
-  await assert.rejects(loadConfig(file, 'architecture'), /missing-module/)
+  await json(file, minimal)
+  const archLoaded = await loadConfig(file, 'architecture')
+  assert.equal(archLoaded.flows.architecture.enabled, true)
+  assert.deepEqual(archLoaded.flows.architecture.outputs, ['module-index', 'source-index'])
+  assert.equal(archLoaded.flows.architecture.docsPolicy.maxArchitectureLines, 200)
+  assert.equal(archLoaded.flows.architecture.docsPolicy.maxLayer2AgentsLines, 120)
 })
 
 test('generateConfigJsonSchema emits strict JSON Schemas for root and flow configs', () => {
@@ -162,6 +209,11 @@ test('generateConfigJsonSchema emits strict JSON Schemas for root and flow confi
     const schema = schemas[name]
     assert.equal(schema.type, 'object')
     assert.equal(schema.additionalProperties, false)
-    assert.ok(Object.hasOwn(schema.properties ?? {}, requiredProp), `${name} missing ${requiredProp}`)
+    assert.ok(
+      Object.hasOwn(schema.properties ?? {}, requiredProp),
+      `${name} missing ${requiredProp}`
+    )
   }
+  assert.ok(Object.hasOwn(schemas.architecture.properties ?? {}, 'docsPolicy'))
+  assert.equal(Object.hasOwn(schemas.root.properties ?? {}, 'architectureModule'), false)
 })

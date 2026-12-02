@@ -29,6 +29,12 @@ module.exports = {
       to: { path: '^packages/(?!core-ir/)' }
     },
     {
+      name: 'presets-no-workspace-deps',
+      severity: 'error',
+      from: { path: '^packages/presets/src/' },
+      to: { path: '^packages/(?!presets/)' }
+    },
+    {
       name: 'ports-pure',
       severity: 'error',
       from: { path: '^packages/ports/src/' },
@@ -61,13 +67,19 @@ module.exports = {
       name: 'config-no-analyzers-or-profile',
       severity: 'error',
       from: { path: '^packages/config/src/' },
-      to: { path: '^(packages/(analyzers|renderers|profile-action-driver)/|profiles/)' }
+      to: { path: '^(packages/(analyzers|renderers|agent-tooling|profile-action-driver)/|profiles/)' }
     },
     {
       name: 'renderers-no-parsers',
       severity: 'error',
       from: { path: '^packages/renderers/src/' },
-      to: { path: '(node_modules/(typescript|likec4)/|^packages/analyzers/)' }
+      to: { path: '(node_modules/(typescript|typedoc|likec4|@rspress)/|^packages/analyzers/)' }
+    },
+    {
+      name: 'agent-tooling-no-sibling-l3',
+      severity: 'error',
+      from: { path: '^packages/agent-tooling/src/' },
+      to: { path: '^packages/(analyzers|renderers|flow-[^/]+|profile-action-driver)/' }
     }
   ],
   options: {

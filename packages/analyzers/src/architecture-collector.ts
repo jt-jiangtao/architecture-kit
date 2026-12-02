@@ -1,289 +1,497 @@
+import { lstatSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
-import { dirname, join, relative, resolve, sep } from 'node:path'
-import { parse } from 'yaml'
-import type { ArchitectureGraph, ModuleEntryGraph } from '@architecture-kit/core-ir'
-import type { ArchitectureCollectorPort, ArchitectureModule } from '@architecture-kit/ports'
+import { join, posix, sep } from 'node:path'
+import {
+  compareStrings,
+  type ArchitectureDomain,
+  type ArchitectureGraph,
+  type ArchitectureModuleNode,
+  type ArchitectureRelation,
+  type FactSnapshot,
+  type ModuleSubpath,
+  type TypePage
+} from '@architecture-kit/core-ir'
+import type { ArchitectureCollectorPort, GateConfig, ScanEntry } from '@architecture-kit/ports'
 import { runProcess } from '@architecture-kit/runtime'
-import { annotations } from './annotations.js'
-import { collectReadingGuide } from './documents.js'
-import { loadLikeC4Component } from './likec4.js'
-import { publicExports } from './module-exports.js'
+import { discoverModules, toC4Identifier } from './discover.js'
+import { collectArchitectureDocs } from './documents.js'
+import { analyzeGoModule } from './go-analyzer.js'
+import { bindRulesToModule, loadRepositoryRules } from './rule-binder.js'
+import { analyzeTsModule, linkTypeReferences } from './type-catalog.js'
+import { collectFacts } from './workspace.js'
 
-function normalizeRemoteUrl(remote: string): { repository: string; blobSegment: string } {
-  const httpsMatch = /^https:\/\/([^/]+)\/(.+?)\/?(?:\.git)?$/.exec(remote)
+const DOMAIN_TITLES: Readonly<Record<string, string>> = Object.freeze({
+  apps: 'Apps & Hosts',
+  'packages/agent': 'Agent & Platform',
+  'packages/communication': 'Communication & Contracts',
+  'packages/foundation': 'Foundation',
+  'packages/plugins': 'Plugin Core & SDK',
+  'packages/ui': 'UI Design System',
+  'packages/workbench': 'Workbench',
+  'packages/client': 'Client Projections',
+  'packages/computer-use': 'Computer & Browser Use',
+  'packages/office': 'Office Core',
+  'packages/application': 'Application Services',
+  packages: 'Core Packages',
+  plugins: 'First-Party Plugins',
+  'mcp-servers': 'MCP Servers',
+  evals: 'Evaluation Suites',
+  workspace: 'Workspace'
+})
+
+export function formatDomainTitle(domainId: string): string {
+  const known = DOMAIN_TITLES[domainId]
+  if (known) return known
+  const label = domainId.startsWith('packages/') ? domainId.slice('packages/'.length) : domainId
+  return label
+    .split(/[-_/]+/)
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+function normalizeRemoteUrl(remote: string): { repository: string; blobSegment: string } | null {
+  const httpsMatch = /^https:\/\/([^/]+)\/(.+?)\/?(?:\.git)?$/.exec(remote.trim())
   if (httpsMatch) {
     const [, host, repoPath] = httpsMatch
-    if (host!.includes('@')) throw Error('Git remote URL must not contain embedded credentials')
+    if (!host || host.includes('@')) return null
     return {
-      repository: 'https://' + host + '/' + repoPath,
-      blobSegment: host!.includes('gitlab') ? '/-/blob/' : '/blob/'
+      repository: `https://${host}/${repoPath}`,
+      blobSegment: host.includes('gitlab') ? '/-/blob/' : '/blob/'
     }
   }
-  const sshMatch = /^(?:ssh:\/\/)?git@([^:/]+)[:/](.+?)\/?(?:\.git)?$/.exec(remote)
+  const sshMatch = /^(?:ssh:\/\/)?git@([^:/]+)[:/](.+?)\/?(?:\.git)?$/.exec(remote.trim())
   if (sshMatch) {
     const [, host, repoPath] = sshMatch
     return {
-      repository: 'https://' + host + '/' + repoPath,
+      repository: `https://${host!}/${repoPath!}`,
       blobSegment: host!.includes('gitlab') ? '/-/blob/' : '/blob/'
     }
   }
-  throw Error('Architecture source links require an HTTPS or SSH Git origin')
+  return null
 }
 
-async function runGit(root: string, args: string[], signal: AbortSignal): Promise<string> {
-  const res = await runProcess(root, ['git', ...args], signal)
-  if (res.exitCode !== 0) {
-    throw Error(res.stderr.trim() || `git ${args[0]} exited ${res.exitCode}`)
-  }
-  return res.stdout
-}
-
-export async function moduleGraph(
+async function inspectGitState(
   root: string,
-  config: ArchitectureModule,
-  previewSources?: Map<string, string>,
-  signal: AbortSignal = new AbortController().signal,
-  options: { includeGuide?: boolean } = {}
-): Promise<ArchitectureGraph> {
-  const revision = (await runGit(root, ['rev-parse', 'HEAD'], signal)).trim()
-  const files = new Map<string, string>()
-  async function source(file: string) {
-    const full = await realpath(resolve(root, file))
-    if (!full.startsWith(root + sep) || relative(root, full) !== file)
-      throw Error('Invalid module source path: ' + file)
-    let text = files.get(file)
-    if (text === undefined) {
-      text = await readFile(full, 'utf8')
-      if (previewSources) {
-        previewSources.set(file, text)
-      } else {
-        const original = await runGit(root, ['show', revision + ':' + file], signal)
-        if (text !== original)
-          throw Error('Commit module input before generating source links: ' + file)
+  signal: AbortSignal
+): Promise<{
+  revision: string
+  dirty: boolean
+  remote: { repository: string; blobSegment: string } | null
+}> {
+  const revRes = await runProcess(root, ['git', 'rev-parse', 'HEAD'], signal).catch(() => null)
+  const revision =
+    revRes && revRes.exitCode === 0 && revRes.stdout.trim() ? revRes.stdout.trim() : 'uncommitted'
+
+  const statusRes = await runProcess(root, ['git', 'status', '--porcelain'], signal).catch(
+    () => null
+  )
+  const dirty =
+    revision === 'uncommitted' || !statusRes || statusRes.exitCode !== 0
+      ? true
+      : statusRes.stdout.trim().length > 0
+
+  const remoteRes = await runProcess(root, ['git', 'remote', 'get-url', 'origin'], signal).catch(
+    () => null
+  )
+  const remote = remoteRes && remoteRes.exitCode === 0 ? normalizeRemoteUrl(remoteRes.stdout) : null
+
+  return { revision, dirty, remote }
+}
+
+function buildSubpathsForModule(mod: ScanEntry, facts?: FactSnapshot | undefined): ModuleSubpath[] {
+  if (!facts || mod.kind !== 'ts') return []
+  const rows = facts.entries.filter((e) => e.package === mod.name && e.kind === 'export')
+  const grouped = new Map<
+    string,
+    { target: string; source: string | null; conditions: Set<string> }
+  >()
+  for (const row of rows) {
+    const condLabel = row.conditions.length > 0 ? row.conditions.join('/') : 'default'
+    const key = `${row.subpath}\0${row.source ?? row.target}`
+    let bucket = grouped.get(key)
+    if (!bucket) {
+      bucket = { target: row.target, source: row.source, conditions: new Set() }
+      grouped.set(key, bucket)
+    }
+    bucket.conditions.add(condLabel)
+  }
+  return [...grouped.entries()]
+    .map(([key, val]) => ({
+      subpath: key.split('\0')[0]!,
+      target: val.target,
+      source: val.source,
+      conditions: [...val.conditions].sort(compareStrings)
+    }))
+    .sort((a, b) => compareStrings(a.subpath, b.subpath) || compareStrings(a.target, b.target))
+}
+
+async function readManifestDescription(root: string, mod: ScanEntry): Promise<string> {
+  if (mod.kind !== 'ts') return ''
+  try {
+    const pkg = JSON.parse(await readFile(join(root, mod.manifest), 'utf8')) as {
+      description?: unknown
+    }
+    if (typeof pkg.description === 'string' && pkg.description.trim()) {
+      return pkg.description.replace(/\s+/g, ' ').trim().slice(0, 240)
+    }
+  } catch {
+    // Ignore
+  }
+  if (mod.pluginManifest) {
+    try {
+      const plugin = JSON.parse(await readFile(join(root, mod.pluginManifest), 'utf8')) as {
+        description?: unknown
       }
-      files.set(file, text)
+      if (typeof plugin.description === 'string' && plugin.description.trim()) {
+        return plugin.description.replace(/\s+/g, ' ').trim().slice(0, 240)
+      }
+    } catch {
+      // Ignore
     }
-    return text
   }
+  return ''
+}
 
-  let repository: string
-  let blobSegment = '/blob/'
-  if ('scan' in config) {
-    const remote = (await runGit(root, ['remote', 'get-url', 'origin'], signal)).trim()
-    const normalized = normalizeRemoteUrl(remote)
-    repository = normalized.repository
-    blobSegment = normalized.blobSegment
-  } else {
-    repository = config.repository
-    if (repository.includes('gitlab')) blobSegment = '/-/blob/'
-  }
+function buildModelDsl(
+  domains: readonly ArchitectureDomain[],
+  modules: readonly ArchitectureModuleNode[],
+  relations: readonly ArchitectureRelation[]
+): string {
+  const quote = (s: string) => JSON.stringify(s.replace(/\s+/g, ' ').trim())
+  const byId = new Map(modules.map((m) => [m.id, m]))
 
-  const url = (file: string, line: number) =>
-    previewSources
-      ? './sources/' + file.split('/').map(encodeURIComponent).join('/') + '.html#L' + line
-      : repository +
-        blobSegment +
-        revision +
-        '/' +
-        file.split('/').map(encodeURIComponent).join('/') +
-        '#L' +
-        line
+  const lines: string[] = ['specification {', '  element component', '}', '', 'model {']
 
-  const manifest = JSON.parse(await source(config.manifest))
-  await source(config.entry)
-  await source(config.tsconfig)
-
-  if ('scan' in config) {
-    const extracted = await annotations(root, config.scan, source, !previewSources, signal)
-    const modules: ModuleEntryGraph[] = []
-    for (const entry of config.scan) {
-      const entryManifest = JSON.parse(await source(entry.manifest))
-      for (const file of entry.entries ?? [entry.entry]) await source(file)
-      await source(entry.tsconfig)
-      const members = extracted.members.filter((m) => m.packageRoot === dirname(entry.manifest))
-      const owners = new Set(members.map((m) => m.component))
-      if (owners.size !== 1 && !(owners.size === 0 && entry.documents?.length))
-        throw Error(entry.entry + ': expected one primary @architecture component')
-      const owner = extracted.components.find(
-        (c) => owners.has(c.id) || c.file === entry.manifest
-      )
-      if (!owner) throw Error(entry.manifest + ': missing primary component')
-      const component = { ...owner, source: owner.file, view: 'architecture' }
-      const exports = await publicExports(root, entry, signal)
-      const matched = new Set<(typeof members)[number]>()
-      const apis = exports
-        .flatMap((r) => {
-          const loc = r.sources?.[0]
-          const member = members.find(
-            (m) => m.file === loc?.fileName && m.line === loc.line && m.character === loc.character
-          )
-          if (!member || !loc) return []
-          matched.add(member)
-          return [
-            {
-              id: entryManifest.name + '#' + r.name,
-              name: r.name,
-              component: owner.id,
-              file: member.file,
-              line: loc.line,
-              character: loc.character,
-              sourceUrl: url(member.file, loc.line),
-              decisionIds: member.decisions
-            }
-          ]
-        })
-        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      if (new Set(apis.map((api) => api.id)).size !== apis.length)
-        throw Error(entryManifest.name + ': distinct public declarations share an API name')
-      for (const m of members)
-        if (!matched.has(m))
-          throw Error(
-            m.file + ':' + m.line + ' annotated declaration is not a public export of ' + entry.entry
-          )
-      const decisions = extracted.decisions
-        .filter((d) => apis.some((a) => (a.decisionIds ?? []).includes(d.id)))
-        .map((d) => ({
-          id: d.id,
-          title: d.title,
-          body: d.body,
-          status: 'documented',
-          source: d.file,
-          line: d.line,
-          affectedApis: apis.filter((a) => (a.decisionIds ?? []).includes(d.id)).map((a) => a.id),
-          tests: extracted.tests
-            .filter((t) => t.id === d.id)
-            .map((t) => ({ ...t, sourceUrl: url(t.file, t.line) }))
-        }))
-      const decision = decisions[0]
-      if (!decision && !entry.documents)
-        throw Error(entry.entry + ': no @decision for primary component')
-      modules.push({
-        package: String(entryManifest.name),
-        entry: entry.entry,
-        component,
-        apis,
-        ...(decision ? { decision } : {}),
-        decisions
-      })
-    }
-    const primary = modules[0]!
-    const graph: ArchitectureGraph = {
-      schemaVersion: 1,
-      mode: previewSources ? 'preview' : 'commit',
-      revision,
-      repository,
-      ...primary,
-      modules,
-      components: extracted.components,
-      relations: extracted.relations,
-      modelDsl: extracted.dsl
-    }
-    if (options.includeGuide) {
-      graph.guide = await collectReadingGuide(
-        root,
-        config.scan,
-        graph,
-        previewSources,
-        signal
-      )
-    }
-    return graph
-  }
-
-  const component = await loadLikeC4Component(
-    join(root, config.model),
-    config.component,
-    config.view
-  )
-  component.source = config.model
-  const reflections = await publicExports(root, config, signal)
-  const apis = []
-  if (!config.symbols.length || new Set(config.symbols).size !== config.symbols.length)
-    throw Error('symbols must contain distinct public exports')
-  for (const name of [...config.symbols].sort()) {
-    const reflection = reflections.find((r) => r.name === name)
-    const location = reflection?.sources?.[0]
-    if (!location) throw Error(config.entry + ': unresolved public export ' + name)
-    const { fileName: file, line } = location
-    await source(file)
-    apis.push({
-      id: manifest.name + '#' + name,
-      name,
-      component: component.id,
-      file,
-      line,
-      sourceUrl: url(file, line)
-    })
-  }
-  const markdown = (await readFile(join(root, config.adr), 'utf8')).replaceAll('\r\n', '\n')
-  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(markdown)
-  if (!match) throw Error(config.adr + ': missing front matter')
-  const data = parse(match[1]!)
-  for (const field of ['id', 'title', 'status']) {
-    if (typeof data?.[field] !== 'string' || !data[field].trim())
-      throw Error(config.adr + ': invalid ' + field)
-  }
-  if (
-    !Array.isArray(data.affectedApis) ||
-    !data.affectedApis.length ||
-    !Array.isArray(data.tests)
-  )
-    throw Error(config.adr + ': expected affectedApis and tests')
-  const affectedApis: string[] = data.affectedApis
-  for (const ref of affectedApis) {
-    if (!apis.some((api) => api.id === ref))
-      throw Error(config.adr + ': unknown affectedApis reference ' + ref)
-  }
-  const tests = []
-  for (const test of data.tests) {
-    if (typeof test?.file !== 'string' || typeof test.name !== 'string')
-      throw Error(config.adr + ': invalid test reference')
-    const { file, name } = test as { file: string; name: string }
-    const lines = (await source(file)).split('\n')
-    const matches = lines.flatMap((s, i) =>
-      /^\s*(?:it|test)\(/.test(s) &&
-      (s.includes("('" + name + "',") || s.includes('("' + name + '",'))
-        ? [i + 1]
-        : []
+  for (const mod of modules) {
+    lines.push(
+      `  ${mod.c4Id} = component ${quote(mod.title)} {`,
+      `    description ${quote(mod.summary || mod.name)}`,
+      `  }`
     )
-    if (matches.length !== 1)
-      throw Error(config.adr + ': expected one test named ' + name + ' in ' + file)
-    tests.push({
-      name,
-      file,
-      line: matches[0]!,
-      sourceUrl: url(file, matches[0]!)
+  }
+
+  for (const rel of relations) {
+    const fromMod = byId.get(rel.from)
+    const toMod = byId.get(rel.to)
+    if (!fromMod || !toMod) continue
+    lines.push(`  ${fromMod.c4Id} -> ${toMod.c4Id} ${quote(rel.kinds.join(', '))}`)
+  }
+
+  lines.push('}', '', 'views {', '  view architecture {')
+  for (const dom of domains) {
+    const domMods = dom.moduleIds
+      .map((id) => byId.get(id))
+      .filter((m): m is ArchitectureModuleNode => Boolean(m))
+    if (domMods.length === 0) continue
+    lines.push(
+      `    group ${quote(dom.title)} {`,
+      `      include ${domMods.map((m) => m.c4Id).join(', ')}`,
+      `    }`
+    )
+  }
+  lines.push('  }')
+
+  for (const mod of modules) {
+    if (mod.dependsOn.length === 0 && mod.usedBy.length === 0) continue
+    lines.push(`  view module_${mod.c4Id} {`, `    include ${mod.c4Id}, -> ${mod.c4Id} ->`, `  }`)
+  }
+
+  lines.push('}', '')
+  return lines.join('\n')
+}
+
+export interface CollectArchitectureOptions {
+  modules?: ScanEntry[] | undefined
+  facts?: FactSnapshot | undefined
+  gate?: GateConfig | undefined
+  storageRoot?: string | undefined
+  preview?: boolean | undefined
+  skipTypeExtraction?: boolean | undefined
+  apiModuleIds?: ReadonlySet<string> | undefined
+  signal?: AbortSignal | undefined
+}
+
+export async function collectArchitectureGraph(
+  root: string,
+  options: CollectArchitectureOptions = {}
+): Promise<{
+  graph: ArchitectureGraph
+  previewSources?: Map<string, string>
+}> {
+  root = await realpath(root)
+  const signal = options.signal ?? new AbortController().signal
+  const storageRoot = options.storageRoot ?? '.architecture-kit'
+  const preview = Boolean(options.preview)
+
+  const { revision, dirty, remote } = await inspectGitState(root, signal)
+  const canUseRemoteBlob = !preview && !dirty && revision !== 'uncommitted' && remote !== null
+
+  const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/')
+  const sourceUrl = (file: string, line: number) =>
+    preview
+      ? `/sources/${enc(file)}.html#L${line}`
+      : canUseRemoteBlob
+        ? `${remote!.repository}${remote!.blobSegment}${revision}/${enc(file)}#L${line}`
+        : `${file}#L${line}`
+
+  const modules = options.modules ?? (await discoverModules(root, storageRoot))
+  const facts = options.facts ?? (await collectFacts(root, storageRoot))
+  const {
+    documents,
+    decisions,
+    byModule: docMetaByModule
+  } = await collectArchitectureDocs(root, storageRoot, modules)
+  const allRules = await loadRepositoryRules(root, options.gate, documents)
+
+  // Map package names and file paths to discovered module IDs for relation extraction
+  const moduleByName = new Map<string, ScanEntry>()
+  const sortedByDepth = [...modules].sort(
+    (a, b) =>
+      (b.dir === '.' ? 0 : b.dir.length) - (a.dir === '.' ? 0 : a.dir.length) ||
+      compareStrings(a.id, b.id)
+  )
+  for (const mod of modules) {
+    moduleByName.set(mod.name, mod)
+  }
+
+  function ownerModuleForFile(fileRel: string): ScanEntry | undefined {
+    return sortedByDepth.find((m) =>
+      m.dir === '.' ? true : fileRel === m.dir || fileRel.startsWith(m.dir + '/')
+    )
+  }
+
+  // Edge accumulator: "from\0to" -> { kinds, sampleFile }
+  const edgeMap = new Map<
+    string,
+    {
+      from: string
+      to: string
+      kinds: Set<'import' | 'dependency' | 'go-require'>
+      sampleFile?: string | undefined
+    }
+  >()
+  function addEdge(
+    fromId: string,
+    toId: string,
+    kind: 'import' | 'dependency' | 'go-require',
+    sampleFile?: string
+  ) {
+    if (fromId === toId) return
+    const key = `${fromId}\0${toId}`
+    let entry = edgeMap.get(key)
+    if (!entry) {
+      entry = { from: fromId, to: toId, kinds: new Set(), ...(sampleFile ? { sampleFile } : {}) }
+      edgeMap.set(key, entry)
+    }
+    entry.kinds.add(kind)
+    if (!entry.sampleFile && sampleFile) entry.sampleFile = sampleFile
+  }
+
+  for (const rel of facts.relations) {
+    if (rel.kind === 'declared-dependency') {
+      const fromPkg = rel.from.startsWith('package:') ? rel.from.slice('package:'.length) : ''
+      const toPkg = rel.to.startsWith('package:') ? rel.to.slice('package:'.length) : ''
+      const fromMod = moduleByName.get(fromPkg)
+      const toMod = moduleByName.get(toPkg)
+      if (fromMod && toMod) addEdge(fromMod.id, toMod.id, 'dependency')
+    } else if (rel.kind === 'import') {
+      const fromFile = rel.from.startsWith('file:') ? rel.from.slice('file:'.length) : ''
+      const fromMod = fromFile ? ownerModuleForFile(fromFile) : undefined
+      let toMod: ScanEntry | undefined
+      if (rel.to.startsWith('package:')) {
+        toMod = moduleByName.get(rel.to.slice('package:'.length))
+      } else if (rel.to.startsWith('file:')) {
+        toMod = ownerModuleForFile(rel.to.slice('file:'.length))
+      }
+      if (fromMod && toMod) addEdge(fromMod.id, toMod.id, 'import', fromFile)
+    }
+  }
+
+  const allTypePages = new Map<string, TypePage>()
+  const moduleNodes: ArchitectureModuleNode[] = []
+
+  for (const mod of modules) {
+    signal.throwIfAborted()
+    const docMeta = docMetaByModule.get(mod.id)
+    const manifestDesc = await readManifestDescription(root, mod)
+    const summary = docMeta?.summary || manifestDesc || ''
+    const defaultTitle =
+      mod.kind === 'ts'
+        ? mod.name.startsWith('@')
+          ? (mod.name.split('/')[1] ?? mod.name)
+          : mod.name
+        : mod.dir === '.'
+          ? mod.name
+          : mod.dir.split('/').slice(-2).join('/')
+    const title = docMeta?.title && docMeta.title !== mod.name ? docMeta.title : defaultTitle
+
+    let apis: ArchitectureModuleNode['apis'] = []
+    const typeIds: string[] = []
+
+    if (mod.kind === 'go') {
+      const goRes = await analyzeGoModule(root, mod, modules, sourceUrl)
+      apis = goRes.apis
+      for (const depId of goRes.goDeps) addEdge(mod.id, depId, 'go-require', mod.manifest)
+    } else if (!options.skipTypeExtraction) {
+      const tsRes = analyzeTsModule(root, mod, sourceUrl)
+      apis = tsRes.apis
+      for (const tp of tsRes.types) {
+        typeIds.push(tp.id)
+        if (!allTypePages.has(tp.id) || tp.moduleId === mod.id) {
+          allTypePages.set(tp.id, tp)
+        }
+      }
+    } else if (options.apiModuleIds?.has(mod.id)) {
+      const tsRes = analyzeTsModule(root, mod, sourceUrl, { includeTypes: false })
+      apis = tsRes.apis
+    }
+
+    const { rules, verifyCommands } = bindRulesToModule(mod, allRules)
+
+    moduleNodes.push({
+      id: mod.id,
+      c4Id: mod.c4Id,
+      name: mod.name,
+      title,
+      kind: mod.kind,
+      domain: mod.domain,
+      dir: mod.dir,
+      manifest: mod.manifest,
+      summary,
+      hasPublicExports: mod.hasPublicExports,
+      subpaths: buildSubpathsForModule(mod, facts),
+      apis,
+      typeIds: typeIds.sort(compareStrings),
+      dependsOn: [],
+      usedBy: [],
+      rules,
+      verifyCommands,
+      ...(docMeta?.architectureDoc !== undefined
+        ? { architectureDoc: docMeta.architectureDoc }
+        : {}),
+      ...(docMeta?.agentsDoc !== undefined ? { agentsDoc: docMeta.agentsDoc } : {}),
+      documents: docMeta?.docs ?? []
     })
   }
-  const decision = {
-    id: String(data.id),
-    title: String(data.title),
-    status: String(data.status),
-    source: config.adr,
-    body: match[2]!.trim(),
-    affectedApis,
-    tests
+
+  const relations: ArchitectureRelation[] = [...edgeMap.values()]
+    .map((e) => ({
+      from: e.from,
+      to: e.to,
+      kinds: [...e.kinds].sort(compareStrings),
+      ...(e.sampleFile !== undefined ? { sampleFile: e.sampleFile } : {})
+    }))
+    .sort((a, b) => compareStrings(a.from, b.from) || compareStrings(a.to, b.to))
+
+  const nodeById = new Map(moduleNodes.map((n) => [n.id, n]))
+  for (const rel of relations) {
+    nodeById.get(rel.from)?.dependsOn.push(rel.to)
+    nodeById.get(rel.to)?.usedBy.push(rel.from)
   }
-  return {
-    schemaVersion: 1,
-    mode: previewSources ? 'preview' : 'commit',
+  for (const node of moduleNodes) {
+    node.dependsOn.sort(compareStrings)
+    node.usedBy.sort(compareStrings)
+  }
+  moduleNodes.sort((a, b) => compareStrings(a.domain, b.domain) || compareStrings(a.id, b.id))
+
+  const domainBuckets = new Map<string, string[]>()
+  for (const node of moduleNodes) {
+    const list = domainBuckets.get(node.domain) ?? []
+    list.push(node.id)
+    domainBuckets.set(node.domain, list)
+  }
+  const domains: ArchitectureDomain[] = [...domainBuckets.entries()]
+    .sort(([a], [b]) => compareStrings(a, b))
+    .map(([domId, moduleIds]) => ({
+      id: domId,
+      c4Id: toC4Identifier(`domain_${domId}`),
+      title: formatDomainTitle(domId),
+      moduleIds: moduleIds.sort(compareStrings)
+    }))
+
+  const linkedTypes = linkTypeReferences(allTypePages)
+  const modelDsl = buildModelDsl(domains, moduleNodes, relations)
+
+  const previewSources = preview ? new Map<string, string>() : undefined
+  if (previewSources) {
+    const linkedFiles = new Set<string>()
+    for (const m of moduleNodes) {
+      for (const a of m.apis) linkedFiles.add(a.file)
+    }
+    for (const t of linkedTypes) linkedFiles.add(t.file)
+    const docFileSet = new Set(documents.map((d) => d.file))
+    for (const d of documents) {
+      const regex = /!?\[[^\]]*\]\(([^)]+)\)/g
+      let match: RegExpExecArray | null
+      while ((match = regex.exec(d.body)) !== null) {
+        let rawHref = match[1]!.trim()
+        const spaceIdx = rawHref.search(/\s+["']/)
+        if (spaceIdx > 0) rawHref = rawHref.slice(0, spaceIdx).trim()
+        rawHref = rawHref.replace(/^<|>$/g, '')
+        if (!rawHref || /^([a-z][a-z\d+.-]*:|#|\/\/)/i.test(rawHref)) continue
+        const filePart = rawHref.split('#')[0]!.split('?')[0]!
+        if (!filePart) continue
+        let decoded = filePart
+        try {
+          decoded = decodeURIComponent(filePart)
+        } catch {
+          // Keep raw
+        }
+        const resolvedRel = decoded.startsWith('/')
+          ? posix.normalize(decoded.slice(1))
+          : posix.normalize(posix.join(posix.dirname(d.file), decoded))
+        if (
+          !resolvedRel ||
+          resolvedRel === '.' ||
+          resolvedRel === '..' ||
+          resolvedRel.startsWith('../') ||
+          docFileSet.has(resolvedRel)
+        ) {
+          continue
+        }
+        const absCandidate = join(root, resolvedRel)
+        if (lstatSync(absCandidate, { throwIfNoEntry: false })?.isFile() === true) {
+          const realCandidate = await realpath(absCandidate).catch(() => null)
+          if (realCandidate && realCandidate.startsWith(root + sep)) {
+            linkedFiles.add(resolvedRel)
+          }
+        }
+      }
+    }
+    for (const fileRel of linkedFiles) {
+      try {
+        previewSources.set(fileRel, await readFile(join(root, fileRel), 'utf8'))
+      } catch {
+        // Ignore missing source file
+      }
+    }
+  }
+
+  const graph: ArchitectureGraph = {
+    schemaVersion: 2,
+    mode: preview ? 'preview' : 'commit',
     revision,
-    repository,
-    package: String(manifest.name),
-    component,
-    apis,
-    decision,
-    decisions: [decision]
+    dirty,
+    ...(remote ? { repository: remote.repository } : {}),
+    domains,
+    modules: moduleNodes,
+    relations,
+    types: linkedTypes,
+    documents,
+    decisions,
+    rules: allRules,
+    modelDsl
+  }
+
+  return {
+    graph,
+    ...(previewSources ? { previewSources } : {})
   }
 }
 
 export const architectureCollector: ArchitectureCollectorPort = {
-  async collect(root, config, { preview, signal }) {
-    const previewSources = preview ? new Map<string, string>() : undefined
-    const graph = await moduleGraph(root, config, previewSources, signal, { includeGuide: true })
-    return {
-      graph,
-      ...(previewSources ? { previewSources } : {})
-    }
+  collect(root, options) {
+    return collectArchitectureGraph(root, options)
   }
 }

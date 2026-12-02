@@ -44,6 +44,15 @@
         "sourceDirs": ["src"],
         "checkCycles": true
       }
+    },
+    {
+      "id": "architecture-docs",
+      "title": "Architecture & Agent documentation hygiene",
+      "group": "boundaries",
+      "required": true,
+      "profiles": ["local", "presubmit", "ci"],
+      "kind": "builtin",
+      "builtin": "architecture-docs"
     }
   ]
 }

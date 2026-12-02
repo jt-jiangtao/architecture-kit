@@ -1,4 +1,5 @@
-import { dirname, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve, sep } from 'node:path'
 import {
   runAgentSecretsScan,
   runDocsCheck,
@@ -30,6 +31,27 @@ export function isDirectAgentInvocation(argv: string[]): boolean {
   )
 }
 
+function readConfiguredChangesDir(targetRoot: string, configFile: string): string | undefined {
+  try {
+    const absConfig = resolve(configFile)
+    if (!existsSync(absConfig)) return undefined
+    const rootRaw = JSON.parse(readFileSync(absConfig, 'utf8')) as { agent?: unknown }
+    if (typeof rootRaw.agent !== 'string' || !rootRaw.agent.trim()) return undefined
+    const agentPath = resolve(targetRoot, rootRaw.agent)
+    if (!agentPath.startsWith(targetRoot + sep) || !existsSync(agentPath)) return undefined
+    const agentRaw = JSON.parse(readFileSync(agentPath, 'utf8')) as { changesDir?: unknown }
+    if (typeof agentRaw.changesDir === 'string' && agentRaw.changesDir.trim()) {
+      const candidate = agentRaw.changesDir.trim()
+      if (!candidate.startsWith('/') && !candidate.split('/').includes('..')) {
+        return candidate
+      }
+    }
+  } catch {
+    // Ignore malformed config in fast direct agent command path
+  }
+  return undefined
+}
+
 export function runAgentCommand(argv: string[]): number {
   const sub = argv[1]!
   const rest = argv.slice(2)
@@ -47,7 +69,10 @@ export function runAgentCommand(argv: string[]): number {
     }
   }
   const targetRoot = resolve(dirname(configFile))
-  if (sub === 'garden') return runWorkflowGarden(targetRoot, cleanedRest)
+  if (sub === 'garden') {
+    const changesDir = readConfiguredChangesDir(targetRoot, configFile)
+    return runWorkflowGarden(targetRoot, cleanedRest, changesDir ? { changesDir } : {})
+  }
   if (sub === 'secrets') return runAgentSecretsScan(targetRoot)
   if (sub === 'skills') return runSkillsCheck(targetRoot)
   if (sub === 'docs') {

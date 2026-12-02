@@ -1,78 +1,81 @@
-import { dirname, join, relative } from 'node:path'
+import { join, posix, relative, sep } from 'node:path'
 import { realpath, writeFile } from 'node:fs/promises'
-import type { ResolvedConfig } from '@architecture-kit/ports'
-import {
-  current,
-  ensureDirectory,
-  markCurrent,
-  readGraph
-} from '@architecture-kit/runtime'
+import { compareStrings } from '@architecture-kit/core-ir'
+import type { ResolvedConfig, ScanEntry } from '@architecture-kit/ports'
+import { current, ensureDirectory, markCurrent, readGraph } from '@architecture-kit/runtime'
 
 export { current, markCurrent, readGraph }
 
-export async function initDocs(config: ResolvedConfig, configFile: string) {
-  const module = config.flows.architecture?.module
-  if (!module) throw Error('Configure architectureModule first')
+export async function initDocs(
+  config: ResolvedConfig,
+  configFile: string,
+  options: { force?: boolean | undefined; modules?: ScanEntry[] | undefined } = {}
+) {
   const dir = await ensureDirectory(config.root, 'docs/architecture')
   const ref = (path: string) =>
-    relative(dir, join(config.root, path)).split('/').map(encodeURIComponent).join('/')
-  const cli = 'pnpm exec architecture-kit architecture'
+    relative(dir, join(config.root, path)).split(sep).map(encodeURIComponent).join('/')
+
+  const relCfg = relative(config.root, configFile).split(sep).join('/')
   const args =
-    " --config '" + relative(config.root, configFile).replaceAll("'", "'\"'\"'") + "'"
-  const entrances =
-    'scan' in module
-      ? await Promise.all(
-          module.scan.map(async (s) => {
-            const path = join(
-              dirname(s.manifest),
-              s.documents ? 'README.architecture-kit.md' : 'docs/architecture/README.md'
-            )
-            const found = await realpath(join(config.root, path)).catch((e) => {
-              if (e.code === 'ENOENT') return null
-              throw e
-            })
-            return (
-              '[' +
-              s.entry +
-              '](' +
-              ref(s.entry) +
-              ')' +
-              (found === join(config.root, path) ? ' · [模块阅读入口](' + ref(path) + ')' : '')
-            )
-          })
-        )
-      : []
+    relCfg && relCfg !== 'architecture-kit.config.json'
+      ? ` --config '${relCfg.replaceAll("'", "'\"'\"'")}'`
+      : ''
+  const cli = 'pnpm exec architecture-kit architecture'
+
+  const modules = options.modules ?? config.flows.architecture?.modules ?? []
+  const byDomain = new Map<string, ScanEntry[]>()
+  for (const mod of modules) {
+    const list = byDomain.get(mod.domain) ?? []
+    list.push(mod)
+    byDomain.set(mod.domain, list)
+  }
+
+  const domainSections: string[] = []
+  for (const [domain, items] of [...byDomain.entries()].sort(([a], [b]) => compareStrings(a, b))) {
+    const sorted = [...items].sort((a, b) => compareStrings(a.id, b.id))
+    const rows: string[] = [
+      `### \`${domain}\``,
+      '',
+      '| 模块 ID | 包 / 模块名 | 入口清单 | 架构说明 |',
+      '| --- | --- | --- | --- |'
+    ]
+    for (const m of sorted) {
+      const archCandidate = m.dir === '.' ? 'ARCHITECTURE.md' : posix.join(m.dir, 'ARCHITECTURE.md')
+      const hasArch =
+        (await realpath(join(config.root, archCandidate)).catch(() => null)) ===
+        join(config.root, archCandidate)
+      const archCell = hasArch ? `[ARCHITECTURE.md](${ref(archCandidate)})` : '—'
+      rows.push(
+        `| \`${m.id}\` | \`${m.name}\` | [${m.manifest}](${ref(m.manifest)}) | ${archCell} |`
+      )
+    }
+    domainSections.push(rows.join('\n'))
+  }
+
+  const pointerRel = ref(join(config.storage.root, 'architecture/current.json'))
   const text = [
     '# 架构工作区',
-    ...('scan' in module
-      ? [
-          '组件、关系、决策和验证依据从源码及测试注释生成。',
-          ...entrances,
-          'Agent 可以用 list_modules 发现文档目录，read_doc 按模块或路径读取，lookup_type 查询类型及字段。'
-        ]
-      : [
-          '组件 ID 为 ' + module.component + '。',
-          '[架构模型](' +
-            ref(module.model) +
-            ') · [架构决策](' +
-            ref(module.adr) +
-            ') · [源码入口](' +
-            ref(module.entry) +
-            ')'
-        ]),
-    '在仓库根目录运行以下命令。generate 发布固定提交版本，watch 提供本机自动刷新预览，mcp 通过标准输入输出提供只读查询。',
-    ...['generate', 'watch', 'mcp'].map((cmd) => '    ' + cli + ' ' + cmd + args),
-    '[本机预览](http://127.0.0.1:4192/) 在 watch 运行期间可用。',
-    '[最近成功轮次](' +
-      ref(join(config.storage.root, 'architecture/current.json')) +
-      ') 中的 runId 和 roundId 对应 ' +
-      config.storage.root +
-      '/architecture/<runId>/<roundId>/' +
-      config.storage.output +
-      '。该目录中的 module.md、decision.md 与 site/architecture.graph.json 可直接阅读。'
+    '本仓库统一采用标准三件套组织架构与开发规范：`AGENTS.md`（目录级行动红线）、`ARCHITECTURE.md`（模块边界、数据流、代码地图与关键不变量）以及公开接口标准注释 / `docs/adr/`。模块依赖、公开契约与门禁规则由 `architecture-kit` 从源码与工程配置自动编译。',
+    ...(domainSections.length > 0 ? ['## 模块目录', ...domainSections] : []),
+    '## 常用命令（人类与 Agent 共用）',
+    [
+      `    ${cli} context <path...>${args}`,
+      `    ${cli} check${args}`,
+      `    ${cli} generate${args}`,
+      `    ${cli} watch${args}`,
+      `    ${cli} mcp${args}`
+    ].join('\n\n'),
+    'Agent 在修改代码前，可调用 CLI `architecture context <path...>` 或 MCP `get_change_context` 一次性获取目标路径所属模块、下游消费者、命中的 `layers/gates` 架构红线与最小验证命令；通过 `search_architecture`、`list_modules`、`get_module`、`read_doc`、`lookup_symbol`、`lookup_type` 按需下钻。',
+    `[本机预览](http://127.0.0.1:4192/) 在 \`watch\` 运行期间可用。[最近发布指针](${pointerRel}) 指向 \`${config.storage.root}/architecture/<runId>/<roundId>/${config.storage.output}/site/\`（内含静态门户、\`llms.txt\` 与 \`agent/modules/<id>.md\` 模块作战卡）。`
   ].join('\n\n')
+
+  const readmePath = join(dir, 'README.md')
+  if (options.force) {
+    await writeFile(readmePath, text + '\n', 'utf8')
+    return
+  }
   try {
-    await writeFile(join(dir, 'README.md'), text + '\n', { flag: 'wx' })
+    await writeFile(readmePath, text + '\n', { flag: 'wx' })
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }

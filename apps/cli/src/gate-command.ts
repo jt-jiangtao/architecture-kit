@@ -55,11 +55,17 @@ export async function runGateCommand(
   if (!config.gate || !config.gate.enabled) {
     throw new Error('Gate flow disabled or not configured')
   }
-  const profileArg = values.profile as GateProfileName | undefined
   if (
-    profileArg !== undefined &&
-    !['local', 'presubmit', 'ci', 'release'].includes(profileArg)
+    !config.flows.architecture &&
+    config.gate.checks.some((c) => c.kind === 'builtin' && c.builtin === 'architecture-docs')
   ) {
+    const archCfg = await loadConfig(file, 'architecture', configOptions).catch(() => undefined)
+    if (archCfg?.flows.architecture) {
+      config.flows.architecture = archCfg.flows.architecture
+    }
+  }
+  const profileArg = values.profile as GateProfileName | undefined
+  if (profileArg !== undefined && !['local', 'presubmit', 'ci', 'release'].includes(profileArg)) {
     throw new Error('Invalid --profile (expected local|presubmit|ci|release)')
   }
   const groups = values.group
@@ -98,9 +104,7 @@ export async function runGateCommand(
   const roundScope = createRoundScope(appContainer, { config, signal })
   const gatePorts = roundScope.get<GatePorts>(DI_TOKENS.GatePorts)
   const changedFiles =
-    values.changed || values.base
-      ? collectGitChangedFiles(config.root, values.base)
-      : undefined
+    values.changed || values.base ? collectGitChangedFiles(config.root, values.base) : undefined
   const gateResult = await runGate(gatePorts, {
     root: config.root,
     config: config.gate,
@@ -120,8 +124,6 @@ export async function runGateCommand(
       'utf8'
     )
   }
-  console.log(
-    machine ? JSON.stringify(gateResult, null, 2) : formatGateSummary(gateResult)
-  )
+  console.log(machine ? JSON.stringify(gateResult, null, 2) : formatGateSummary(gateResult))
   return signal.aborted ? 130 : gateResult.ok ? 0 : 1
 }
