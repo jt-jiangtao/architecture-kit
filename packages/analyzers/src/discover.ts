@@ -7,8 +7,17 @@ import type { ScanEntry } from '@architecture-kit/ports'
 import { compilerOutputs, inputPaths, visitExports } from './workspace.js'
 
 const tsSourcePattern = /\.[cm]?tsx?$/
+const extraModuleJsPattern = /\.[cm]js$/
 const goSourcePattern = /\.go$/
 const hiddenSegmentPattern = /^\.(?:agents|claude|codex|serena|superpowers|github|git|local|cache)$/
+
+function isNonGeneratedModuleScript(relPath: string): boolean {
+  if (!extraModuleJsPattern.test(relPath)) return false
+  if (/\.(?:test|spec)\.[cm]js$/.test(relPath) || /\.generated\./.test(relPath)) return false
+  return !/(?:^|\/)(?:dist(?:-[\w-]+)?|out|build|\.build|vendor|node_modules|patches)\//.test(
+    relPath
+  )
+}
 
 const LIKEC4_RESERVED = new Set([
   'specification',
@@ -246,6 +255,7 @@ export async function discoverModules(
       hasGoManifest: boolean
       documents: string[]
       tsSources: string[]
+      extraJsSources: string[]
       goSources: string[]
     }
   >()
@@ -255,6 +265,7 @@ export async function discoverModules(
       hasGoManifest: goManifestDirs.has(dir),
       documents: [],
       tsSources: [],
+      extraJsSources: [],
       goSources: []
     })
   }
@@ -262,9 +273,13 @@ export async function discoverModules(
   for (const file of files) {
     const base = basename(file)
     const isDoc = base === 'ARCHITECTURE.md' || base === 'AGENTS.md'
-    const isTsSource = tsSourcePattern.test(file)
+    const isTsSource =
+      tsSourcePattern.test(file) &&
+      !/\.(?:test|spec)\.[cm]?tsx?$/.test(file) &&
+      !/(?:^|\/)(?:dist(?:-[\w-]+)?|out|build|\.build|vendor|node_modules)\//.test(file)
+    const isExtraJs = isNonGeneratedModuleScript(file)
     const isGoSource = goSourcePattern.test(file) && !file.endsWith('_test.go')
-    if (!isDoc && !isTsSource && !isGoSource) continue
+    if (!isDoc && !isTsSource && !isExtraJs && !isGoSource) continue
     if (file.startsWith('docs/architecture/') || file.startsWith('docs/adr/')) continue
 
     const disk = join(root, file)
@@ -281,12 +296,47 @@ export async function discoverModules(
       bucket.documents.push(file)
     } else if (isTsSource) {
       bucket.tsSources.push(file)
+    } else if (isExtraJs) {
+      bucket.extraJsSources.push(file)
     } else if (isGoSource) {
       bucket.goSources.push(file)
     }
   }
 
   const nonRootCount = [...allBoundaryDirs].filter((d) => d !== '.' && !isExcluded(d)).length
+
+  // Roll ineligible nested sub-packages (e.g. plugins/image-export/renderer) up into their nearest eligible parent module
+  const isDirEligibleModule = (dir: string): boolean => {
+    if (isExcluded(dir)) return false
+    const b = buckets.get(dir)
+    if (!b) return false
+    const isGo = b.hasGoManifest && (!b.hasTsManifest || b.tsSources.length === 0)
+    if (isGo) return b.goSources.length > 0 || b.documents.length > 0
+    if (dir === '.') return !hasWorkspace || nonRootCount === 0
+    const isStandaloneMcp = dir.startsWith('mcp-servers/')
+    return !hasWorkspace || isIncluded(dir) || isStandaloneMcp || b.documents.length > 0
+  }
+
+  const sortedByDepthDesc = [...allBoundaryDirs].sort(
+    (a, b) => b.split('/').length - a.split('/').length || compareStrings(a, b)
+  )
+  for (const dir of sortedByDepthDesc) {
+    if (dir === '.' || isExcluded(dir) || isDirEligibleModule(dir)) continue
+    const childBucket = buckets.get(dir)
+    if (!childBucket) continue
+    let parent = dirname(dir)
+    while (parent !== '.' && (!allBoundaryDirs.has(parent) || !isDirEligibleModule(parent))) {
+      parent = dirname(parent)
+    }
+    if (parent !== '.' && allBoundaryDirs.has(parent) && isDirEligibleModule(parent)) {
+      const parentBucket = buckets.get(parent)!
+      parentBucket.documents.push(...childBucket.documents)
+      parentBucket.tsSources.push(...childBucket.tsSources)
+      parentBucket.extraJsSources.push(...childBucket.extraJsSources)
+      parentBucket.goSources.push(...childBucket.goSources)
+    }
+  }
+
   const rawModules: RawDiscoveredModule[] = []
 
   for (const dir of [...allBoundaryDirs].sort(compareStrings)) {
@@ -514,7 +564,7 @@ export async function discoverModules(
       hasPublicExports,
       ...(pluginManifest !== undefined ? { pluginManifest } : {}),
       documents: docs,
-      sources: bucket.tsSources.sort(compareStrings)
+      sources: [...bucket.tsSources, ...bucket.extraJsSources].sort(compareStrings)
     })
   }
 

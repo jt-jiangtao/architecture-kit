@@ -80,14 +80,14 @@
 **Interfaces:**
 - Consumes Task 1 `architecture-kit` build; produces clean baseline isolation (`0` stale audits/spikes in `docs/architecture/`), `0` sludge in `README.md`s, updated incoming links, and the upgraded `action-driver-full-docs-prompt.md`.
 
-- [ ] **CODE-2:**
+- [x] **CODE-2:**
   - Move the 7 baseline/audit/spike files and 7 `phase1-*` figures into `docs/baselines/` (`docs/baselines/figures/`), add `docs/baselines/README.md` clarifying point-in-time status, and update all incoming links across `AGENTS.md`, `docs/roadmap.md`, `contracts/app-server/ARCHITECTURE.md`, `apps/desktop/AGENTS.md`, `packages/ui/AGENTS.md`, `scripts/analysis/*.md`, and active `openspec/changes/*`.
   - Delete `docs/architecture/explorer.html` and `docs/architecture/modules/*.md`; update `README.md`, `docs/architecture/{README,system-architecture,key-flows,interfaces,module-coverage-matrix,known-gaps-and-defects}.md`, and `docs/architecture/subsystems/*.md` (adding all 15 Go subpackages in `subsystems/agent-platform.md` and all 21 v3 tools + 4-engine dual-track details in `subsystems/mcp-servers.md` & `interfaces.md`).
   - Fix `packages/README.md` (`workbench/session-view-ui`), `config/README.md` (`kit-gates.json`, `kit-agent.json`), `deploy/local-dev/README.md` (Web workbench status), `docs/governance/coding-rules.md` (universal `ARCHITECTURE.md` + `docs/architecture/reference/`), and clean ticket/report sludge from `mcp-servers/onlyoffice/README.md`.
   - Rewrite `docs/agent-auto-review/action-driver-full-docs-prompt.md` with the 6-class bidirectional error-correction (`Doc <-> Code` falsification) workflow, prohibition of plugin/component pattern-grouping shortcuts, and adversarial independent review loop; update `architecture-kit.config.json` with `docsPolicy`.
-- [ ] **VERIFY-2:**
+- [x] **VERIFY-2:**
   - Verify `ls /Users/jiangtao/coding/action-driver/docs/architecture` contains only current architecture guides, `subsystems/`, `reference/` (generated in Task 5), and `figures/` (`*.svg` + `*.diagram.yaml`).
-- [ ] **TEST-2:**
+- [x] **TEST-2:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" node bin/architecture-kit.mjs config validate --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` (Expected: `Configuration valid`).
 
 ---
@@ -104,11 +104,11 @@
 **Interfaces:**
 - Consumes real working-tree sources across `apps/*`, `packages/*/*`, `mcp-servers/*`, `contracts/*`; produces complete `ARCHITECTURE.md` coverage for 32 non-plugin modules + 15 Go subpackages + SwiftPM root + 4 contract domains.
 
-- [ ] **CODE-3:**
+- [x] **CODE-3:**
   - Inspect source files of each target directory and write accurate, zero-sludge `ARCHITECTURE.md` (`<= 260` lines each) covering responsibility boundary, entrypoint & DI assembly, complete subdirectory/core-file codemap, primary execution & state transitions, limits/persistence/error semantics, verification commands, and cross-links to `docs/architecture/reference/*.md`.
-- [ ] **VERIFY-3:**
+- [x] **VERIFY-3:**
   - Verify every non-plugin module directory (32/32), all 15 `packages/agent/platform/*` subdirectories, `mcp-servers/cua/native/macos`, and all 4 `contracts/*` directories contain `ARCHITECTURE.md` within the 260-line budget.
-- [ ] **TEST-3:**
+- [x] **TEST-3:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" node bin/architecture-kit.mjs architecture check --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` and confirm `0` errors on all Task 3 files (only the 17 `plugins/*` and pending `reference/*` remain for Tasks 4–5).
 
 ---
@@ -138,11 +138,11 @@
 **Interfaces:**
 - Consumes each plugin's `plugin.json` / `session-renderer.json`, `src/*`, `ui/*`, `renderer/*`, `scripts/*`, `skills/*`; produces 17/17 plugin `ARCHITECTURE.md` files so 49/49 workspace modules have complete hand-authored implementation guides.
 
-- [ ] **CODE-4:**
+- [x] **CODE-4:**
   - Read every source file and manifest across all 17 `plugins/*` directories and author dedicated `plugins/<name>/ARCHITECTURE.md` files detailing: (1) plugin identity, placement, capabilities (`requires`), activation & `contextProviders`/`sessionViews`, (2) exposed tools/skills/views & link to `docs/architecture/reference/plugin-catalog-and-tools.md`, (3) complete internal file-by-file codemap (including sub-packages like `image-export/renderer/` and `visual-creation/scripts/`), (4) execution path, storage/quota/size limits, and error codes, and (5) verification commands.
-- [ ] **VERIFY-4:**
+- [x] **VERIFY-4:**
   - Verify all 49 discovered modules have `<dir>/ARCHITECTURE.md` (`missing-module-architecture-doc = 0`).
-- [ ] **TEST-4:**
+- [x] **TEST-4:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver check:package-exports` (Expected: exit 0).
 
 ---
@@ -157,13 +157,13 @@
 **Interfaces:**
 - Consumes Tasks 1–4; produces synchronized `docs/architecture/reference/*.md` + `.architecture-kit/architecture/current.json`, passes all mechanical error-correction gates, and passes independent read-only adversarial review.
 
-- [ ] **CODE-5:**
+- [x] **CODE-5:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver kit:generate` to compile `docs/architecture/reference/*.md` and `.architecture-kit/architecture/` portal & agent artifacts, and verify `docs/architecture/README.md` & `module-coverage-matrix.md` link cleanly to all 6 reference volumes and 49 module `ARCHITECTURE.md`s.
-- [ ] **VERIFY-5:**
+- [x] **VERIFY-5:**
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver kit:check` (Expected: `PASS`, `0 error(s)`, `0 warning(s)` — confirming 49/49 `ARCHITECTURE.md`, 0 broken links, 0 broken inline backtick paths, 0 README/arch sludge, and matching `reference/` SHA-256 source digest).
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" node bin/architecture-kit.mjs gate run --only validate-config,package-exports,architecture-docs --config /Users/jiangtao/coding/action-driver/architecture-kit.config.json` (Expected: 3/3 PASS).
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver docs:check -- --all` and `lychee --offline --no-progress --include-fragments=anchor-only` across all `docs/**/*.md`, `README.md`, `**/ARCHITECTURE.md`, `**/AGENTS.md` (Expected: exit 0, 0 broken links/anchors).
   - Run `PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH" pnpm --dir /Users/jiangtao/coding/action-driver codex:check` and `pnpm --dir /Users/jiangtao/coding/action-driver check:test-guard` (Expected: exit 0) and `PATH="/opt/homebrew/bin:$PATH" pnpm gate` in `architecture-kit` (Expected: 5/5 PASS).
-- [ ] **TEST-5:**
+- [x] **TEST-5:**
   - Verify MCP stdio queries (`list_modules`, `get_module` on `ui-components` & `memory-plugin`, `get_change_context` on `packages/agent/platform/harness/service/turn.go` & `plugins/image-export/renderer/src/server.ts`, `lookup_type` on `ButtonProps`) against `action-driver`'s published snapshot.
   - Dispatch an independent read-only `research` subagent executing the adversarial `Doc <-> Code` error-correction audit from `docs/agent-auto-review/action-driver-full-docs-prompt.md`; fix any factual errors or coverage gaps surfaced, re-run `kit:generate` + `kit:check` + `docs:check`, and record final verification evidence.

@@ -24,7 +24,7 @@ const EXPLICIT_REPO_PATH_REGEX =
   /^(?:apps|packages|plugins|mcp-servers|contracts|config|scripts|deploy|evals|rules|thirdparty|\.github\/workflows)\/[A-Za-z0-9._/@-]+(?::\d+(?:-\d+)?)?$/
 
 const IGNORED_RUNTIME_OR_BUILD_REGEX =
-  /(?:^config\/secrets\/(?:local\.env|sources\.local\.json)$|\/(?:dist|out|\.build|node_modules)(?:\/|$)|\.generated\.)/
+  /(?:^config\/secrets\/(?:local\.env|sources\.local\.json)$|^(?:config\/(?:read|value\/write|batchWrite)|apps\/list)$|\/(?:dist|out|\.build|node_modules)(?:\/|$)|\.generated\.)/
 
 const HISTORICAL_EXEMPTION_LINE_REGEX =
   /(?:不存在|已移除|已下线|已删除|已清理|已退役|历史|旧路径|旧根|禁止|严禁|勿新建|退役|forbidden|removed|deprecated|non-existent)/i
@@ -86,7 +86,9 @@ function isInlinePathVerifyTarget(file: string): boolean {
   if (isReadmeInManagedTree(file)) return true
   return (
     file.endsWith('.md') &&
-    /^(?:docs\/(?:architecture|development|governance|testing))\//.test(file)
+    /^(?:docs\/(?:architecture|development|governance|testing|engineering-excellence|agent-auto-review|baselines))\//.test(
+      file
+    )
   )
 }
 
@@ -241,9 +243,14 @@ export async function lintArchitectureDocs(
       }
     }
 
-    const shouldCheckLinks = isArch || isAgents || isSystemDoc || isAdr || isManagedReadme
+    const shouldCheckLinks =
+      isArch || isAgents || isSystemDoc || isAdr || isManagedReadme || isInlinePathTarget
     const shouldCheckSludge = isArch || isManagedReadme
-    const shouldCheckInlinePaths = isInlinePathTarget && !isGeneratedReferenceDoc
+    const shouldCheckInlinePaths =
+      isInlinePathTarget &&
+      !isGeneratedReferenceDoc &&
+      !file.startsWith('docs/baselines/') &&
+      !file.startsWith('docs/agent-auto-review/')
 
     let inFence = false
     let fenceMarker = ''
